@@ -2,7 +2,7 @@
   "name": "gatelocal",
   "version": "0.4.0",
   "license": "MIT",
-  "description": "Enforce the rules in your AGENTS.md or CLAUDE.md with a local pre-commit hook.",
+  "description": "Find out which rules in your AGENTS.md or CLAUDE.md catch real problems, then check every commit against them.",
   "type": "module",
   "bin": {
     "gatelocal": "bin/gatelocal.mjs"

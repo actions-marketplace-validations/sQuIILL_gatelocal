@@ -3,9 +3,11 @@
 [![ci](https://github.com/sQuIILL/gatelocal/actions/workflows/ci.yml/badge.svg)](https://github.com/sQuIILL/gatelocal/actions/workflows/ci.yml)
 [![packs](https://github.com/sQuIILL/gatelocal/actions/workflows/packs.yml/badge.svg)](https://github.com/sQuIILL/gatelocal/actions/workflows/packs.yml)
 
-**Enforce the rules in your `AGENTS.md` or `CLAUDE.md` on every commit, locally.**
-A pre-commit check of staged changes against the rules a repository already wrote down, for code
-written by people and by coding agents (Claude Code, Codex, Cursor, Copilot or any other).
+**Find out which rules in your `AGENTS.md` or `CLAUDE.md` catch real problems, then check every
+commit against them.**
+GateLocal replays your git history against each rule, records which findings were real, and
+blocks a commit only when you decide a rule has earned it. No LLM, no network calls, only
+read-only git.
 
 Many repositories keep instructions for coding agents in `AGENTS.md` or `CLAUDE.md`: "do not
 import X here", "never commit `.env`", "change the contract together with its test". Those files
