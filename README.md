@@ -98,8 +98,9 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
 - `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other
   command runs them too and stops with exit code 2 when one fails.
 - `coverage` reads the documents the rules cite, splits them into sentences and lists the
-  instructions (sentences with never, always, must, required, only, every, do not or don't) that
-  no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
+  instructions (sentences with never, always, must, required, only, every, do not or don't, or
+  the Polish nigdy, zawsze, tylko, musi, trzeba, wymaga, każdy, nie wolno, zabronione, zakaz,
+  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
   paragraph does not cover the paragraph's other sentences. It also lists backticked paths with a
   `/` and `npm run` scripts the documents name that do not exist (git-ignored paths and patterns
   are skipped). It exits with 1 on a citation that points at nothing (missing file, line past the

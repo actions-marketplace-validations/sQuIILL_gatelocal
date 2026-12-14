@@ -24,7 +24,7 @@ Reference for rule kinds and keys: https://github.com/sQuIILL/gatelocal#rule-fil
 
 ## 2. Sort the instructions
 
-Read the document with line numbers. For every instruction (never, always, must, only, do not):
+Read the document with line numbers. For every instruction (never, always, must, only, do not; in Polish nigdy, zawsze, tylko, musi, nie):
 
 - **Mechanical**: a machine can decide it from a diff. Map it to one kind:
   - `forbid-import`: "do not import X from Y", layering, package boundaries (TypeScript/JavaScript).

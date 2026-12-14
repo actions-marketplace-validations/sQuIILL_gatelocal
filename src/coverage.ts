@@ -7,7 +7,11 @@
  *
  * Documents are split into blocks (a paragraph or one list item; headings, table rows, HTML
  * comment lines and fenced code are not blocks) and blocks into sentences. A sentence is an
- * instruction when it contains never, always, must, required, only, every, do not or don't.
+ * instruction when it contains never, always, must, required, only, every, do not or don't, or
+ * one of the Polish words nigdy, zawsze, tylko, musi (muszą, musisz, musimy), trzeba, wymaga
+ * (wymagane, wymagany), każdy (and its forms), nie wolno, zabronione, zakaz, or when it starts
+ * with "Nie" (the Polish counterpart of "Do not"; a "nie" inside a sentence is mostly description,
+ * so it does not count).
  * Coverage is judged per sentence, so a rule citing one sentence of a paragraph does not cover
  * the paragraph's other instructions.
  */
@@ -15,7 +19,17 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigError, parseCitations, parseConfig, type Citation, type Config } from './config.js';
 
-export const DIRECTIVE = /\b(?:never|always|must|required|only|every)\b|\bdo not\b|\bdon['’]t\b/i;
+const WORDS = [
+  'never', 'always', 'must', 'required', 'only', 'every', 'do not', "don['’]t",
+  'nigdy', 'zawsze', 'tylko', 'musi', 'muszą', 'musisz', 'musimy', 'trzeba', 'wymaga', 'wymagan[aey]', 'wymagany',
+  'każd(?:y|a|e|ego|ej|emu|ym|ą)', 'nie wolno', 'zabronion[aey]', 'zakaz',
+];
+
+/** An instruction word (letters on both sides excluded, so Polish letters count as word characters), or a leading "Nie". */
+export const DIRECTIVE = new RegExp(
+  `(?<!\\p{L})(?:${WORDS.join('|')})(?!\\p{L})|^(?:[-*+]\\s+|\\d+[.)]\\s+)?(?:\\*\\*)?nie(?!\\p{L})`,
+  'iu'
+);
 
 export interface Block {
   /** First and last line, 1-based. */
@@ -101,8 +115,8 @@ export function splitBlocks(text: string): Block[] {
   }));
 }
 
-/** A sentence ends at . ! or ? followed by space and a capital, a backtick, a quote or a bracket. */
-const SENTENCE_END = /[.!?](?=\s+[A-Z`"'(\[*])/g;
+/** A sentence ends at . ! or ? followed by space and a capital (any alphabet), a backtick, a quote or a bracket. */
+const SENTENCE_END = /[.!?](?=\s+[\p{Lu}`"'(\[*])/gu;
 
 /** Splits every block into sentences, each with the lines it spans. */
 export function splitSentences(text: string): Sentence[] {
@@ -235,7 +249,7 @@ export function coverage(
       }
       const hit = sentences.filter((s) => overlaps(s, c));
       if (hit.length > 0 && !hit.some((s) => DIRECTIVE.test(s.text))) {
-        notes.push(`${who}: ${label} states no never/always/must/required/only/every/do not; check it still states the rule`);
+        notes.push(`${who}: ${label} states no instruction word; check it still states the rule`);
       }
     };
     for (const u of users) checkCitation(`rule ${u.rule}`, u.citation);

@@ -93,7 +93,27 @@ describe('coverage', () => {
 
   it('notes a citation of sentences that state no instruction word', () => {
     const result = coverage(config(['CLAUDE.md:9']), env({ 'CLAUDE.md': DOC }));
-    expect(result.notes).toEqual([expect.stringContaining('rule r0: CLAUDE.md:9 states no never/always/must')]);
+    expect(result.notes).toEqual([expect.stringContaining('rule r0: CLAUDE.md:9 states no instruction word')]);
+  });
+
+  it('finds instructions in a Polish document', () => {
+    const doc = [
+      '# Silnik',
+      '',
+      '- `engine/` to zamrożony silnik. Nie dopisujemy do niego funkcji.',
+      '- Każda zmiana w grze idzie do `engine2/`.',
+      '- Engine2 nie importuje niczego z `engine/`.',
+      '- Wywołanie modelu: zawsze `engine2/llm.mjs`. Źródła są w `docs/`.',
+      '- Nieważne szczegóły opisuje README.',
+      '',
+    ].join('\n');
+    const result = coverage(config(['AGENTS.md:3']), env({ 'AGENTS.md': doc }));
+    expect(result.docs[0].instructions.map((s) => [s.from, s.status, s.text])).toEqual([
+      [3, 'cited', 'Nie dopisujemy do niego funkcji.'],
+      [4, 'uncovered', '- Każda zmiana w grze idzie do `engine2/`.'],
+      [6, 'uncovered', '- Wywołanie modelu: zawsze `engine2/llm.mjs`.'],
+    ]);
+    expect(result.notes).toEqual([]);
   });
 
   it('reports drift when the cited text differs from the base', () => {
