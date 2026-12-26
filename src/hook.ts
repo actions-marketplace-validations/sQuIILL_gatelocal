@@ -18,14 +18,16 @@
  * Fail closed: an unreadable rule file or hook input throws, and the CLI exits 2, which blocks
  * the call. Only reads files and runs read-only git commands, like the rest of the CLI.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import picomatch from 'picomatch';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config, Rule } from './config.js';
-import { git, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
+import { cleanLine, git, looksUtf16, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
 import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
 import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
-import { stagings } from './shell.js';
+import { stagings, type Staging } from './shell.js';
 import { newSince, rememberBefore } from './shellwrites.js';
 
 export type HookMode = 'shadow' | 'rules';
@@ -78,7 +80,7 @@ export function addedBetween(before: string | null, after: string): AddedLine[] 
   n.slice(p, n.length - s).forEach((text, i) => {
     const left = old.get(text) ?? 0;
     if (left > 0) old.set(text, left - 1);
-    else out.push({ line: p + i + 1, text: text.replace(/\r$/, '') });
+    else out.push({ line: p + i + 1, text: cleanLine(text, p + i + 1) });
   });
   return out;
 }
@@ -108,9 +110,14 @@ function applyEdit(content: string, oldString: string, newString: string, all: b
   return content.slice(0, at) + to + content.slice(at + from.length);
 }
 
+/** Whether a relative path leaves the folder it is relative to. A name may start with two dots. */
+function outside(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel);
+}
+
 /** `path` with symlinks resolved, also for a file that does not exist yet (its nearest existing folder). */
 function canonical(path: string): string {
-  if (existsSync(path)) return realpathSync(path);
+  if (existsSync(path)) return realpathSync.native(path); // the case the disk has, also on macOS
   const parent = dirname(path);
   return parent === path ? path : join(canonical(parent), basename(path));
 }
@@ -119,10 +126,14 @@ function canonical(path: string): string {
 function editedFile(tool: string, input: Record<string, unknown>, root: string, cwd: string): { path: string; before: string | null; after: string } | null {
   const abs = str(input, 'file_path');
   const rel = relative(canonical(root), canonical(isAbsolute(abs) ? abs : resolve(cwd, abs)));
-  if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
+  if (outside(rel)) return null; // outside the repository
   const full = join(root, rel);
   const before = existsSync(full) ? readFileSync(full, 'utf8') : null;
   const path = rel.split('\\').join('/');
+  if (before !== null && looksUtf16(before)) {
+    console.error(`gatelocal: not checked (UTF-16 text): ${path}`);
+    return null;
+  }
   if (tool === 'Write') return { path, before, after: str(input, 'content') };
   // An edit that replaces nothing creates the file.
   if (before === null) {
@@ -146,7 +157,7 @@ function workingTreeReader(root: string, override: Map<string, string>): (path: 
   return (path) => {
     if (override.has(path)) return override.get(path) ?? null;
     const full = join(root, path);
-    return existsSync(full) ? readFileSync(full, 'utf8') : null;
+    return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
   };
 }
 
@@ -156,25 +167,40 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
   if (calls.length === 0) return null;
   const files = new Map<string, ChangedFile>();
   for (const call of calls) {
-    const dir = stagingDir(call.dirs, cwd);
+    const dir = stagingDir(call, cwd);
     if (ruleRoot(dir, root) !== root) continue; // another repository
-    // git expands folders and globs the same way for listing as for adding.
-    for (const spec of call.paths.length > 0 ? call.paths : [':/']) {
-      let changed: string[];
-      let untracked: string[] = [];
-      try {
-        changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', spec]);
-        if (call.untracked) {
-          untracked = listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', spec]);
-        }
-      } catch {
-        continue; // outside the repository: git refuses to add it too
-      }
+    const specs = call.paths.length > 0 ? pathspecs(call, dir) : [':/'];
+    const list = (part: string[]) => {
+      const changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', ...part]);
+      const untracked = call.untracked
+        ? listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', ...part])
+        : [];
       for (let i = 0; i + 1 < changed.length; i += 2) {
         const status = changed[i] === 'D' ? 'deleted' : changed[i] === 'A' ? 'added' : 'modified';
         files.set(changed[i + 1], { path: changed[i + 1], status, added: [] });
       }
       for (const path of untracked) files.set(path, { path, status: 'added', added: [] });
+    };
+    // All at once, so an exclusion (`:!.env`) applies to the others; one by one if git refuses one.
+    try {
+      for (let i = 0; i < specs.length; i += 500) list(specs.slice(i, i + 500));
+    } catch {
+      for (const spec of specs) {
+        try {
+          list([spec]);
+        } catch {
+          continue; // outside the repository: git refuses to add it too
+        }
+      }
+    }
+    // A file the command itself creates before adding it (`cp .env prod.env && git add prod.env`).
+    if (!call.untracked) continue;
+    for (const spec of specs) {
+      if (/^:|[*?[]/.test(spec)) continue;
+      const full = resolve(dir, spec);
+      const path = relative(canonical(root), canonical(full)).split('\\').join('/');
+      if (path === '' || outside(path) || existsSync(full) || files.has(path)) continue;
+      if (listNul(dir, ['ls-files', '-z', '--', spec]).length === 0) files.set(path, { path, status: 'added', added: [] });
     }
   }
   return [...files.values()];
@@ -198,8 +224,10 @@ function rootOf(path: string): string | null {
   while (!(existsSync(dir) && statSync(dir).isDirectory()) && dirname(dir) !== dir) dir = dirname(dir);
   try {
     return repoRoot(dir);
-  } catch {
-    return null;
+  } catch (error) {
+    const said = String((error as { stderr?: string }).stderr);
+    if (/not a git repository|must be run in a work tree/.test(said)) return null;
+    throw error; // a repository git cannot read is not one without rules
   }
 }
 
@@ -213,7 +241,7 @@ function ruleRoot(path: string, outer: string): string | null {
   for (let dir = canonical(path); ; dir = dirname(dir)) {
     if (existsSync(join(dir, '.git'))) {
       if (dir === top) return outer;
-      const nested = !relative(top, dir).startsWith('..') && !isAbsolute(relative(top, dir));
+      const nested = !outside(relative(top, dir));
       if (!nested || existsSync(join(dir, 'gatelocal.yml'))) return dir;
     }
     if (dirname(dir) === dir) return null;
@@ -226,11 +254,47 @@ function shellDir(input: HookInput): string {
   return typeof dir === 'string' && dir !== '' ? resolve(input.cwd, dir) : input.cwd;
 }
 
+/** `~` as the shell reads an unquoted one. */
+function home(path: string, expands: Set<string>): string {
+  return expands.has(path) && (path === '~' || path.startsWith('~/')) ? homedir() + path.slice(1) : path;
+}
+
 /** Where one `git add` / `git commit` of a command line runs. */
-function stagingDir(dirs: string[], start: string): string {
+function stagingDir(call: Staging, start: string): string {
   let dir = start;
-  for (const next of dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
+  for (const next of call.dirs.map((d) => home(d, call.expands))) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
   return dir;
+}
+
+/** What the shell makes of a glob: names in one folder per part, no dotfiles for `*`; itself if none. */
+function expandGlob(pattern: string, dir: string): string[] {
+  const absolute = pattern.startsWith('/');
+  let found = [absolute ? '/' : ''];
+  for (const part of pattern.split('/').filter((p) => p !== '')) {
+    if (!/[*?[]/.test(part)) {
+      found = found.map((f) => (f === '' || f === '/' ? f + part : `${f}/${part}`));
+      continue;
+    }
+    const fits = picomatch(part, { dot: false, noglobstar: true });
+    found = found.flatMap((f) => {
+      const at = resolve(dir, f === '' ? '.' : f);
+      if (!existsSync(at) || !statSync(at).isDirectory()) return [];
+      return readdirSync(at)
+        .filter((name) => fits(name))
+        .map((name) => (f === '' || f === '/' ? f + name : `${f}/${name}`));
+    });
+    if (found.length > 2000) return [pattern];
+  }
+  return found.length > 0 ? found : [pattern];
+}
+
+/** The pathspecs git receives, with the shell's own expansion done. */
+function pathspecs(call: Staging, dir: string): string[] {
+  return call.paths.flatMap((spec) => {
+    if (!call.expands.has(spec)) return [spec];
+    const path = home(spec, call.expands);
+    return /[*?[]/.test(path) ? expandGlob(path, dir) : [path];
+  });
 }
 
 /**
@@ -250,7 +314,7 @@ export function callRoots(input: HookInput): string[] {
   const command = input.tool_input.command;
   if (typeof command === 'string' && input.tool_name === 'Bash') {
     const start = shellDir(input);
-    places.push(start, ...stagings(command).map((call) => stagingDir(call.dirs, start)));
+    places.push(start, ...stagings(command).map((call) => stagingDir(call, start)));
   } else if (typeof command === 'string' && input.tool_name === 'apply_patch' && command.includes('*** Begin Patch')) {
     for (const op of parsePatch(command)) {
       places.push(resolve(input.cwd, op.path));
@@ -276,7 +340,7 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
   const files = new Map<string, ChangedFile>();
   const locate = (path: string): string | null => {
     const rel = relative(canonical(root), canonical(resolve(cwd, path))).split('\\').join('/');
-    if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
+    if (outside(rel)) return null; // outside the repository
     return ruleRoot(resolve(cwd, path), root) === root ? rel : null; // else a nested repository's file
   };
   const onDisk = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null);

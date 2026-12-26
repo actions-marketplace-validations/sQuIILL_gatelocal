@@ -32,7 +32,7 @@ import { backtest, backtestSummary, backtestTsv } from './backtest.js';
 import { applyBaseline, buildBaseline, formatBaseline, loadBaseline } from './baseline.js';
 import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
-import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
+import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges, mergeBase } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
 import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
@@ -57,6 +57,21 @@ const USAGE = `Usage:
   gatelocal stats [--repo DIR]
   gatelocal report [DIR...] [--since DATE]
   gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]`;
+
+/** The options each command takes besides `--repo`. */
+const OPTIONS: Record<string, string[]> = {
+  check: ['config', 'commit', 'base', 'report-only', 'json', 'format', 'baseline'],
+  test: ['config'],
+  coverage: ['config', 'base', 'strict'],
+  baseline: ['config', 'commit', 'out'],
+  weaken: ['config', 'base'],
+  hook: ['config', 'mode', 'agent', 'shell-writes'],
+  setup: ['agent', 'mode'],
+  mark: [],
+  stats: ['config'],
+  report: ['since'],
+  backtest: ['config', 'since', 'out'],
+};
 
 function main(argv: string[]): number {
   const { values, positionals } = parseArgs({
@@ -85,13 +100,21 @@ function main(argv: string[]): number {
     console.log(USAGE);
     return values.help ? 0 : 2;
   }
-  const repo = resolve(values.repo);
+  // An option or argument a command does not take is refused: ignored, it would check something else.
+  const allowed = OPTIONS[command];
+  if (allowed) {
+    const extra = argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2).split('=')[0]).find((name) => name !== 'repo' && !allowed.includes(name));
+    if (extra !== undefined) return usage(`${command}: --${extra} is not an option of this command`);
+    if (rest.length > 0 && command !== 'mark' && command !== 'report') return usage(`${command}: unexpected argument "${rest[0]}"`);
+    for (const [name, value] of Object.entries(values)) if (value === '') return usage(`${command}: --${name} is empty`);
+  }
+  const repo = resolve(values.repo as string);
   const near = resolve(repo, 'gatelocal.yml');
     const configPath = resolve(values.config ?? (existsSync(near) ? near : resolve(topFolder(repo), 'gatelocal.yml')));
 
   switch (command) {
     case 'check': {
-      if (values.commit && values.base) return usage('check: use --commit or --base, not both');
+      if (values.commit !== undefined && values.base !== undefined) return usage('check: use --commit or --base, not both');
       if (values.json && values.format && values.format !== 'json') return usage('check: --json and --format disagree');
       const format = values.json ? 'json' : (values.format ?? 'text');
       if (!['text', 'json', 'github', 'sarif'].includes(format)) return usage(`check: unknown --format "${format}"`);
@@ -132,7 +155,7 @@ function main(argv: string[]): number {
       const root = repoRoot(repo);
       let base: { config: Config; readDoc: (doc: string) => string | null } | undefined;
       if (values.base) {
-        const ref = values.base;
+        const ref = mergeBase(root, values.base);
         const rel = trackedPath(root, configPath);
         // A rule file kept outside the repository has no history there: compare documents only.
         const baseConfig = rel === null ? config : parseBaseConfig(showFile(root, ref, rel), `${ref}:${rel}`);
@@ -184,7 +207,7 @@ function main(argv: string[]): number {
       for (const line of setupHooks(root, agents, mode)) console.log(line);
       if (agents.includes('codex')) console.log('Codex: trust the project and approve the hook with /hooks, or Codex skips it.');
       if (agents.includes('claude') && agents.includes('cursor')) console.log('Cursor also runs the Claude Code hook, so it checks each call twice; a problem is still counted once.');
-      if (!existsSync(resolve(root, 'gatelocal.yml'))) console.log('There is no gatelocal.yml yet: until there is, the hooks block the calls they check.');
+      if (!existsSync(resolve(root, 'gatelocal.yml'))) console.log('There is no gatelocal.yml yet: until there is, hooks in rules mode block the calls they check.');
       return 0;
     }
     case 'weaken': {
@@ -196,7 +219,8 @@ function main(argv: string[]): number {
         console.error(`weaken: ${configPath} is outside the repository, so it has no version at ${values.base}`);
         return 2;
       }
-      const base = parseBaseConfig(showFile(root, values.base, rel), `${values.base}:${rel}`);
+      // What changed since the branch was cut, not what the base gained meanwhile.
+      const base = parseBaseConfig(showFile(root, mergeBase(root, values.base), rel), `${values.base}:${rel}`);
       if (!base) {
         console.log(`GateLocal: no ${rel} at ${values.base}; nothing to compare.`);
         return 0;
@@ -301,6 +325,11 @@ function runHookCommand(input: HookInput, mode: HookMode, agent: Agent, explicit
     if (explicit === null && !existsSync(hookConfig)) {
       // After a call, a missing rule file means the command itself removed it or left the project.
       if (after || root !== repoRoot(input.cwd)) continue;
+      // Shadow mode blocks nothing, also not on a branch that has no rule file yet.
+      if (mode === 'shadow') {
+        console.error(`gatelocal: no rule file at ${hookConfig}; nothing checked`);
+        continue;
+      }
     }
     try {
       results.push(runHook(loadCheckedConfig(hookConfig), input, mode, new Date(), shellWrites, root));
@@ -351,7 +380,7 @@ function usage(problem: string): number {
 /** The rule file's path inside the repository, or null when it lives outside it. */
 function trackedPath(root: string, file: string): string | null {
   const rel = relative(root, file);
-  return rel.startsWith('..') || isAbsolute(rel) ? null : rel.split('\\').join('/');
+  return rel === '..' || /^\.\.[\\/]/.test(rel) || isAbsolute(rel) ? null : rel.split('\\').join('/');
 }
 
 try {

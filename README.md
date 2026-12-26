@@ -197,9 +197,10 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
 - The hook runs `gatelocal hook --mode shadow` before each `Write`, `Edit`, `MultiEdit` and
   `Bash` call, and after each `Bash` call to check what it wrote, in a project that has
   `gatelocal.yml` at its git root: findings are logged, no rule blocks. Projects without `gatelocal.yml`, and folders outside git, are skipped.
-  It uses the project's own `node_modules/gatelocal` when installed, else the copy Claude Code
-  installed with the plugin. If neither exists, or the rule file is broken, the call is blocked
-  with the reason (fail closed).
+  For the project the session was opened in, it uses that project's own `node_modules/gatelocal`
+  when installed there and not committed; everywhere else it uses the copy Claude Code installed
+  with the plugin, so no other repository's code runs. If neither exists, or the rule file is
+  broken, the call is blocked with the reason (fail closed).
 
 To block calls (`--mode rules`), register the hook in the project instead, as in the next
 section, and disable the plugin for that project so calls are not checked twice.
@@ -241,15 +242,15 @@ The mode is `shadow` unless you pass `--mode rules`.
       {
         "matcher": "Write|Edit|MultiEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30, "onFailure": "block" }
+          { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30, "onFailure": "block" }
         ]
       }
     ],
     "PostToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
     ],
     "PostToolUseFailure": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
     ]
   }
 }
@@ -300,8 +301,10 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   run: writing a file is not committing it, and one edit never carries its companions.
 - A shell call with `git add` or `git commit` (`-a` or paths) is checked with
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
-  followed, also into another checkout (a worktree, a nested or a neighbouring repository), which is
-  checked with its own rule file next to the agent's; variables, substitutions and scripts are not.
+  followed, also into another checkout (a worktree, a neighbouring repository, or a nested one with
+  its own rule file), which is checked with its own rule file next to the agent's; variables,
+  substitutions, `xargs` and scripts are not, and `PowerShell`, `NotebookEdit` and `Monitor` calls
+  are not checked.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is
   compared, and the line rules report what appeared while the command ran. It has already run, so
@@ -324,7 +327,8 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
 - The rule file defaults to `gatelocal.yml` at the root of each repository the call changes: the
   one that holds a written file (another checkout or a worktree); for a shell call or a patch, the
-  agent's and every other one it stages or patches.
+  agent's and every other one it stages or patches. In `--mode shadow` a branch without a rule
+  file is left unchecked with a message; in `--mode rules` the call is blocked.
 - A call that only writes the rule file is let through when that file is broken, so the agent can
   repair it.
 
@@ -419,6 +423,11 @@ prose:
 | `forbid-staged-path` | A file at a forbidden path whose change status is in `on`; by default every status except `deleted`, so deleting it is allowed | `on` (`added`, `modified`, `deleted`, `renamed`, `copied`, `type_changed`), e.g. `[modified, deleted, renamed]` for append-only migrations |
 | `require-companion` | An added or modified file without a matching change in each companion glob (a deletion asks for none); `{stem}` is the file name without extension | `companions` |
 | `require-alongside` | An added line matching `when` in a file that, after the change, does not match `require` | `when`, `require`, `flags` |
+
+A list in `files` or `companions` must not be empty, and no glob may start with `!` (use
+`allow`) or end with `/`. Parentheses group in globs: write a folder named `(auth)` as `\(auth\)`.
+`forbid-staged-path` with `deleted` in `on` also flags moving a file out of the protected path.
+git reports a copy as `added`.
 
 Imports are read with the TypeScript parser, so an import inside a string or comment is not
 reported.
@@ -548,6 +557,9 @@ On our machine, checking one commit of drawio-mcp-server (5 files, 282 added lin
 - Rules are mechanical: an exception such as "only via this one constant in `index.ts`" cannot
   always be expressed with path globs, so a rule may be looser or stricter than the prose.
 - A clean result means no written rule was broken, not that the change is correct.
+- A staged `check` reads `gatelocal.yml` from disk, so an unstaged change to it already counts.
+  Finishing a conflicted merge reports the other branch's lines as added.
+- UTF-16 files are named as not checked.
 - `forbid-import` resolves relative imports only; `tsconfig` path aliases are not followed, also
   not by `transitive`.
 - Only use rule files you trust. A rule file is code: a hostile regex can make a check hang.

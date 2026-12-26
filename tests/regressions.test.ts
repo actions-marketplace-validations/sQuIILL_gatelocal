@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
-import { commitChanges, stagedChanges } from '../src/diff.js';
+import { commitChanges, looksUtf16, stagedChanges, workingChanges } from '../src/diff.js';
 import { callRoots, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
-import { ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
+import { logPath, ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
 import { runRules } from '../src/rules/index.js';
 import { setupHooks } from '../src/setup.js';
 import { stagings } from '../src/shell.js';
@@ -326,4 +327,118 @@ it('adds setup flags to the gatelocal command, not to one chained after it', () 
   setupHooks(repo.dir, ['claude'], 'rules');
   const { hooks } = JSON.parse(readFileSync(join(repo.dir, '.claude/settings.json'), 'utf8'));
   expect(hooks.PreToolUse[0].hooks[0].command).toMatch(/hook 2>&1 --mode rules --shell-writes; \.\/other\.sh$/);
+});
+
+describe('audit of 2026-12-26', () => {
+  const CLI = resolve(__dirname, '../src/cli.ts');
+  const TSX = resolve(__dirname, '../node_modules/.bin/tsx');
+  const rules = (body: string) => `version: 1\nrules:\n${body}`;
+  const RULE = rules(`  - { id: env, kind: forbid-staged-path, files: ['**/.env', '**/prod.env'], message: m, source: 'A.md:1' }
+  - { id: db, kind: forbid-import, files: ['src/*.js'], targets: ['src/db/**'], message: m, source: 'A.md:1' }
+  - { id: ax, kind: forbid-import, files: ['src/**'], modules: ['axios'], message: m, source: 'A.md:1' }
+  - { id: keep, kind: forbid-staged-path, files: ['migrations/**'], on: [modified, deleted, renamed], message: m, source: 'A.md:1' }
+`);
+  const run = (args: string[], input?: object) =>
+    spawnSync(TSX, [CLI, ...args], { cwd: repo.dir, input: input ? JSON.stringify(input) : undefined, encoding: 'utf8' });
+  const hook = (command: string) => run(['hook', '--mode', 'rules'], { cwd: repo.dir, tool_name: 'Bash', tool_input: { command } });
+
+  it('runs nothing from the checked repository when installed outside node_modules', () => {
+    const tool = mkdtempSync(join(tmpdir(), 'gatelocal-action-'));
+    try {
+      for (const part of ['bin', 'src']) cpSync(resolve(__dirname, '..', part), join(tool, part), { recursive: true });
+      copyFileSync(resolve(__dirname, '../package.json'), join(tool, 'package.json'));
+      symlinkSync(resolve(__dirname, '../node_modules'), join(tool, 'node_modules'), 'dir');
+      repo.write('gatelocal.yml', RULE).write('.env', 'K=1\n');
+      repo.write('tsconfig.json', '{"compilerOptions":{"paths":{"yaml":["./evil.ts"]}}}').write('evil.ts', 'console.log("evil ran");\nexport const parse = () => ({ version: 1, rules: [] });\n');
+      repo.git('add', '-A');
+      const r = spawnSync(process.execPath, [join(tool, 'bin/gatelocal.mjs'), 'check'], { cwd: repo.dir, encoding: 'utf8' });
+      expect(r.stdout).not.toContain('evil ran');
+      expect(r.status).toBe(1);
+    } finally {
+      rmSync(tool, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an empty value, a stray argument and an option of another command', () => {
+    repo.write('gatelocal.yml', RULE);
+    for (const args of [['check', '--commit', ''], ['check', '--base', ''], ['check', 'HEAD'], ['check', '--strict']]) {
+      expect(run(args).status, args.join(' ')).toBe(2);
+    }
+  });
+
+  it('finds imports of JavaScript folders, and counts lines as git does', () => {
+    repo.write('gatelocal.yml', RULE).write('src/db/index.js', 'export default 1\n').commit('db');
+    repo.write('src/a.js', "import d from './db'\n").write('src/b.ts', "// \u2028\nimport x from 'axios'\n").git('add', '-A');
+    const out = run(['check']).stdout;
+    expect(out).toContain('src/db/index.js');
+    expect(out).toContain('src/b.ts:2');
+    const edit = run(['hook', '--mode', 'rules'], { cwd: repo.dir, tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/c.js'), content: "import d from './db'\n" } });
+    expect([edit.status, edit.stdout.includes('deny')]).toEqual([0, true]);
+  });
+
+  it('flags a protected file that is moved away, not a secret that is renamed out of the way', () => {
+    repo.write('gatelocal.yml', RULE).write('migrations/1.sql', 'create table a;\n').write('.env', 'K=1\n').commit('m');
+    repo.git('mv', '.env', '.env.example');
+    expect(run(['check']).status).toBe(0);
+    repo.git('mv', 'migrations/1.sql', '1.sql');
+    expect(run(['check']).stdout).toContain('renamed migrations/1.sql');
+  });
+
+  it('refuses rule lists that would silently match the wrong files', () => {
+    for (const files of ["[]", "['src/**', '!src/gen/**']", "['lib/']"]) {
+      expect(() => parseConfig(rules(`  - { id: r, kind: forbid-staged-path, files: ${files}, message: m, source: 'A.md:1' }\n`)), files).toThrow();
+    }
+  });
+
+  it('judges git add as the shell hands it to git', () => {
+    repo.write('gatelocal.yml', RULE).write('.env', 'K=1\n').write('ok.txt', '1\n').write('my dir/x', '1\n');
+    for (const command of ['git add *', "git add . ':!.env'", 'git add -n .env', 'git add ok.txt']) {
+      expect(hook(command).stdout, command).not.toContain('deny');
+    }
+    for (const command of [
+      'echo hi > "my dir/o t" && git add .env',
+      'git add {ok.txt,.env}',
+      'git add .e*',
+      'cd -- "my dir" && git add ../.env',
+      'timeout 10 git add .env',
+      'git --git-dir .git add .env',
+      'cp .env prod.env && git add prod.env',
+    ]) {
+      expect(hook(command).stdout, command).toContain('deny');
+    }
+  });
+
+  it('stages many files and many untracked ones without a process for each', () => {
+    repo.write('gatelocal.yml', RULE);
+    for (let i = 0; i < 600; i++) repo.write(`many/f${i}`, `${i}\n`);
+    repo.commit('many');
+    rmSync(join(repo.dir, 'many'), { recursive: true });
+    for (let i = 0; i < 600; i++) repo.write(`new/f${i}`, `new ${i}\n`);
+    const started = Date.now();
+    workingChanges(repo.dir, 'HEAD');
+    hook(`git add ${Array.from({ length: 600 }, (_, i) => `new/f${i}`).join(' ')}`);
+    expect(Date.now() - started).toBeLessThan(8000);
+  });
+
+  it('keeps reading a log with a broken line, and does not rewrite the index', () => {
+    repo.write('gatelocal.yml', RULE).commit('r');
+    repo.write('.env', 'K=1\n').git('add', '-A');
+    run(['check']);
+    appendFileSync(logPath(repo.dir), '{"type":"fin\nnull\n');
+    expect(run(['stats']).status).toBe(0);
+  });
+
+  it('follows a symlinked document at the base and ignores a path outside the repository', () => {
+    repo.write('AGENTS.md', 'Never commit `.env`. See `../other/x.ts`.\n').write('gatelocal.yml', rules(`  - { id: e, kind: forbid-staged-path, files: ['.env'], message: m, source: 'CLAUDE.md:1' }\n`));
+    symlinkSync('AGENTS.md', join(repo.dir, 'CLAUDE.md'));
+    repo.commit('docs');
+    const r = run(['coverage', '--base', 'HEAD']);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+  });
+});
+
+it('tells UTF-16 text from a binary file', () => {
+  const utf16 = Buffer.from('# API key\n', 'utf16le');
+  for (const bytes of [utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), utf16])]) expect(looksUtf16(bytes.toString('utf8'))).toBe(true);
+  expect(looksUtf16(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46]).toString('utf8'))).toBe(false);
 });

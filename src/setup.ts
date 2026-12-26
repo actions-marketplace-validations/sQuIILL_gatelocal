@@ -11,6 +11,8 @@ import type { HookMode } from './hook.js';
 
 /** Found from any folder of the repository, since an agent's shell may have moved into one. */
 const BIN = '"$(git rev-parse --show-toplevel)"/node_modules/.bin/gatelocal';
+/** Claude Code names the project, so the hook also runs after the shell left the repository. */
+const CLAUDE_BIN = '"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"/node_modules/.bin/gatelocal';
 
 type Json = Record<string, unknown>;
 
@@ -26,7 +28,7 @@ function plan(agent: Agent, mode: HookMode): Plan {
     const command = `./node_modules/.bin/gatelocal hook --agent cursor --mode ${mode}`;
     return { file: '.cursor/hooks.json', base: { version: 1 }, events: { preToolUse: { command, matcher: 'Shell|Write', failClosed: true, timeout: 30 } } };
   }
-  const command = `${BIN} hook${agent === 'codex' ? ' --agent codex' : ''} --mode ${mode} --shell-writes`;
+  const command = `${agent === 'claude' ? CLAUDE_BIN : BIN} hook${agent === 'codex' ? ' --agent codex' : ''} --mode ${mode} --shell-writes`;
   const entry = (matcher: string, extra: Json = {}) => ({ matcher, hooks: [{ type: 'command', command, timeout: 30, ...extra }] });
   if (agent === 'codex') {
     return { file: '.codex/hooks.json', base: {}, events: { PreToolUse: entry('Bash|apply_patch'), PostToolUse: entry('Bash') } };
@@ -58,11 +60,14 @@ function readObject(path: string): Json {
 
 const GATELOCAL_HOOK = /gatelocal(\.mjs)?["']? hook\b/;
 
+/** Whether a command runs the hook, rather than only printing its name. */
+const runsHook = (command: string) => GATELOCAL_HOOK.test(command) && !/^\s*(echo|printf)\b/.test(command);
+
 /** Every gatelocal hook command under `value`. */
 function commands(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(commands);
   if (!isObject(value)) return [];
-  if (typeof value.command === 'string' && GATELOCAL_HOOK.test(value.command)) return [value.command];
+  if (typeof value.command === 'string' && runsHook(value.command)) return [value.command];
   return Object.values(value).flatMap(commands);
 }
 
@@ -95,7 +100,7 @@ function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agen
   }
   if (!isObject(value)) return false;
   const before = JSON.stringify(value);
-  const own = (v: unknown) => isObject(v) && typeof v.command === 'string' && GATELOCAL_HOOK.test(v.command);
+  const own = (v: unknown) => isObject(v) && typeof v.command === 'string' && runsHook(v.command);
   const inner = Array.isArray(value.hooks) ? value.hooks : null;
   if (own(value)) {
     let next = value.command as string;
@@ -103,7 +108,8 @@ function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agen
       next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : addFlag(next, `--mode ${mode}`);
     }
     if (agent !== 'cursor') {
-      next = next.replace(/^(\.\/)?node_modules\/\.bin\/gatelocal\b/, () => BIN);
+      next = next.replace(/^(\.\/)?node_modules\/\.bin\/gatelocal\b/, () => (agent === 'claude' ? CLAUDE_BIN : BIN));
+      if (agent === 'claude' && next.startsWith(BIN)) next = CLAUDE_BIN + next.slice(BIN.length);
       if (!next.includes('--shell-writes')) next = addFlag(next, '--shell-writes');
     }
     value.command = next;
@@ -134,7 +140,7 @@ export function setupHooks(root: string, agents: readonly Agent[], mode?: HookMo
     for (const [event, entry] of Object.entries(events)) {
       const list = hooks[event] ?? [];
       if (!Array.isArray(list)) throw new ConfigError(`setup: "hooks.${event}" in ${path} must be a list; it was left alone`);
-      if (GATELOCAL_HOOK.test(JSON.stringify(list).replace(/\\"/g, '"'))) {
+      if (commands(list).length > 0) {
         if (upgrade(list, mode, entry, agent)) updated.push(event);
         continue;
       }

@@ -61,7 +61,7 @@ export function formatSarif(findings: Violation[]): string {
     locations: [
       {
         physicalLocation: {
-          artifactLocation: { uri: v.path },
+          artifactLocation: { uri: encodeURI(v.path).replace(/#/g, '%23').replace(/\?/g, '%3F') },
           ...(v.line === null ? {} : { region: { startLine: v.line } }),
         },
       },

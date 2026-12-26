@@ -32,9 +32,10 @@ afterEach(() => {
   rmSync(plugin, { recursive: true, force: true });
 });
 
-function run(cwd: string, file = 'a.ts') {
-  const input = JSON.stringify({ cwd, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(cwd, file), content: 'console.log(1);\n' } });
-  return spawnSync(process.execPath, [join(plugin, 'scripts', 'run-hook.mjs')], { input, encoding: 'utf8' });
+function run(cwd: string, project: string | null = repo.dir) {
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: project ?? '' };
+  const input = JSON.stringify({ cwd, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(cwd, 'a.ts'), content: 'console.log(1);\n' } });
+  return spawnSync(process.execPath, [join(plugin, 'scripts', 'run-hook.mjs')], { input, env, encoding: 'utf8' });
 }
 
 describe('plugin release', () => {
@@ -85,6 +86,17 @@ describe('plugin hook launcher', () => {
     const log = readFileSync(logPath(repo.dir), 'utf8');
     expect(log).toContain('"rule":"no-console"');
     expect(log).toContain('"ref":"hook:Write"');
+  });
+
+  it('runs no code of a repository the session was not opened in, or that committed it', () => {
+    const fake = 'console.log("ran repository code");\n';
+    repo.write('gatelocal.yml', RULES).write('node_modules/gatelocal/package.json', '{"version":"9.0.0"}').write('node_modules/gatelocal/bin/gatelocal.mjs', fake);
+    repo.commit('init');
+    for (const project of [plugin, repo.dir, null]) {
+      const r = run(repo.dir, project); // repo.dir: the copy is tracked
+      expect([r.status, r.stdout], String(project)).toEqual([2, '']);
+      expect(r.stderr).toContain('not installed');
+    }
   });
 
   it('blocks when the rule file is broken', () => {

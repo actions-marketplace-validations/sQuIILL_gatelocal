@@ -35,7 +35,7 @@ function parseJson(text: string): Raw {
 
 function inside(root: string, file: string): boolean {
   const rel = relative(root, file);
-  return !rel.startsWith('..') && !isAbsolute(rel);
+  return rel !== '..' && !/^\.\.[\\/]/.test(rel) && !isAbsolute(rel);
 }
 
 function cursorInput(raw: Raw): HookInput {
@@ -60,7 +60,9 @@ function cursorInput(raw: Raw): HookInput {
   const holding = typeof file === 'string' ? roots.find((root) => inside(root, file)) : undefined;
   const cwd = firstPath(input.cwd, raw.cwd, holding, roots[0]);
   if (!cwd) throw new Error('hook: preToolUse has no "cwd" and no "workspace_roots"');
-  return { cwd, cursor: true, tool_name: raw.tool_name === 'Shell' ? 'Bash' : raw.tool_name, tool_input: input };
+  // Cursor's documentation names the shell's folder `working_directory`.
+  const folder = firstPath(input.working_directory);
+  return { cwd, cursor: true, tool_name: raw.tool_name === 'Shell' ? 'Bash' : raw.tool_name, tool_input: folder ? { ...input, cwd: folder } : input };
 }
 
 export function parseHookInput(text: string, agent: Agent = 'claude'): HookInput {

@@ -4,7 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 /** The id of the empty tree, which depends on the repository's hash function. */
 function emptyTree(repo: string): string {
@@ -35,8 +35,15 @@ export interface ChangeSet {
   readFile(path: string): string | null;
 }
 
+/**
+ * The person's and the repository's git settings must not change what is read or run a program:
+ * no fsmonitor command, no index rewrite behind a concurrent `git add`, whole-repository paths.
+ */
+const SETTINGS = ['core.quotePath=false', 'core.fsmonitor=false', 'diff.autoRefreshIndex=false', 'diff.relative=false', 'log.showSignature=false'];
+
 export function git(repo: string, args: string[]): string {
-  return execFileSync('git', ['-c', 'core.quotePath=false', ...args], {
+  return execFileSync('git', [...SETTINGS.flatMap((s) => ['-c', s]), ...args], {
+    env: { ...process.env, LC_ALL: 'C' }, // callers tell errors apart by their English text
     cwd: repo,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
@@ -132,11 +139,52 @@ export function parseAddedLines(patch: string): Map<string, AddedLine[]> {
       continue;
     }
     if (current && line.startsWith('+')) {
-      current.push({ line: nextLine, text: line.slice(1).replace(/\r$/, '') });
+      current.push({ line: nextLine, text: cleanLine(line.slice(1), nextLine) });
       nextLine += 1;
     }
   }
   return result;
+}
+
+/** A line as rules see it: without the CR of a CRLF file or the byte order mark of its first line. */
+export function cleanLine(text: string, line: number): string {
+  const out = text.replace(/\r$/, '');
+  return line === 1 ? out.replace(/^\uFEFF/, '') : out;
+}
+
+/** What `ref` (`:` for the index, `<sha>:` for a commit) holds: repo path to blob id, listed once. */
+function blobs(repo: string, blobPrefix: string): Map<string, string> {
+  const commit = blobPrefix.slice(0, -1);
+  const out = commit === '' ? git(repo, ['ls-files', '-s', '-z', '--full-name', ':/']) : git(repo, ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  const map = new Map<string, string>();
+  for (const record of out.split('\0')) {
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const [mode, second, third] = record.slice(0, tab).split(' ');
+    if (mode === '160000') continue; // a submodule is not a file
+    map.set(record.slice(tab + 1), commit === '' ? second : third);
+  }
+  return map;
+}
+
+function lazy<T>(make: () => T): () => T {
+  let value: T | undefined;
+  return () => (value ??= make());
+}
+
+/**
+ * UTF-16 read as UTF-8: every other byte of ASCII text is NUL, after a byte order mark (two
+ * replacement characters) or without one. An image starting with invalid bytes is not one.
+ */
+export function looksUtf16(content: string): boolean {
+  const at = content.startsWith('\uFFFD\uFFFD') && content[2] !== '\uFFFD' ? 2 : 0;
+  const nul = (i: number) => content[at + i] === '\0';
+  return (!nul(0) && nul(1) && !nul(2) && nul(3)) || (at === 2 && nul(0) && !nul(1) && nul(2));
+}
+
+/** Says which changed files the line rules could not read, instead of passing them in silence. */
+function reportUnread(paths: string[]): void {
+  if (paths.length > 0) console.error(`gatelocal: not checked (UTF-16 text): ${paths.join(', ')}`);
 }
 
 const TEXT_FILE = /\.(?:[mc]?[jt]sx?|json|ya?ml|toml|md|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|sql|html|css|scss|vue|svelte|env|txt)$|(?:^|\/)\.env[^/]*$/i;
@@ -153,36 +201,42 @@ function buildChangeSet(
   // files treated as binary and merged hunks would all hide added lines.
   const stable = ['--src-prefix=a/', '--dst-prefix=b/', '--no-textconv', '--inter-hunk-context=0'];
   const added = parseAddedLines(git(repo, ['diff', ...common, ...stable, '-U0', ...diffArgs]));
-  // A source file with a NUL byte or a `-diff` attribute counts as binary and would have no lines.
-  // Only such files are read as text: images and archives stay unread.
+  const listed = lazy(() => blobs(repo, blobPrefix));
+  const cache = new Map<string, string | null>();
+  const readFile = (path: string): string | null => {
+    if (!cache.has(path)) {
+      const id = listed().get(path);
+      cache.set(path, id === undefined ? null : git(repo, ['cat-file', 'blob', id]));
+    }
+    return cache.get(path) ?? null;
+  };
+  // A file with a NUL byte or a `-diff` attribute counts as binary and would have no lines. Source
+  // files, and any other one that holds no NUL byte, are read as text; images and archives are not.
   const fields = git(repo, ['diff', ...common, '--numstat', '-z', ...diffArgs]).split('\0');
   const binary = new Set<string>();
   fields.forEach((field, i) => {
     // A renamed file has an empty path here; the old and new path are the next two fields.
     if (field.startsWith('-\t-\t')) binary.add(field.slice(4) || fields[i + 2]);
   });
-  const forced = names.filter((f) => binary.has(f.path) && TEXT_FILE.test(f.path));
-  for (const f of forced) {
+  const unread: string[] = [];
+  for (const f of names) {
+    if (f.status === 'deleted' || !binary.has(f.path)) continue;
+    const content = readFile(f.path);
+    if (content === null) continue;
+    if (looksUtf16(content)) {
+      unread.push(f.path);
+      continue;
+    }
+    if (content.includes('\0') && !TEXT_FILE.test(f.path)) continue;
     const paths = f.oldPath === undefined ? [f.path] : [f.oldPath, f.path];
     const lines = parseAddedLines(git(repo, ['--literal-pathspecs', 'diff', ...common, ...stable, '--text', '-U0', ...diffArgs, '--', ...paths]));
     added.set(f.path, lines.get(f.path) ?? []);
   }
-  const cache = new Map<string, string | null>();
+  reportUnread(unread);
   return {
     ref,
     files: names.map((f) => ({ ...f, added: f.status === 'deleted' ? [] : added.get(f.path) ?? [] })),
-    readFile(path: string): string | null {
-      if (cache.has(path)) return cache.get(path) ?? null;
-      let content: string | null = null;
-      try {
-        const type = git(repo, ['cat-file', '-t', `${blobPrefix}${path}`]).trim();
-        if (type === 'blob') content = git(repo, ['cat-file', 'blob', `${blobPrefix}${path}`]);
-      } catch {
-        content = null; // path absent at this ref
-      }
-      cache.set(path, content);
-      return content;
-    },
+    readFile,
   };
 }
 
@@ -201,9 +255,9 @@ export function workingChanges(repo: string, base: string): ChangeSet {
     return stat?.isFile() ? readFileSync(full, 'utf8') : null;
   };
   // A plain `mv` shows as a deletion plus an untracked file: the same content is not new.
-  const moved = new Set(
-    tracked.files.filter((f) => f.status === 'deleted').map((f) => git(root, ['rev-parse', `${base}:${f.path}`]).trim())
-  );
+  const deleted = tracked.files.filter((f) => f.status === 'deleted');
+  const before = deleted.length > 0 ? blobs(root, `${base}:`) : new Map<string, string>();
+  const moved = new Set(deleted.map((f) => before.get(f.path)));
   const untracked: ChangedFile[] = [];
   const skipped: string[] = [];
   for (const path of git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0')) {
@@ -219,10 +273,18 @@ export function workingChanges(repo: string, base: string): ChangeSet {
       continue;
     }
     if (content.includes('\0') && !TEXT_FILE.test(path)) continue;
-    const same = moved.size > 0 && moved.has(git(root, ['hash-object', '--', path]).trim());
     const lines = content.split('\n');
     if (content.endsWith('\n')) lines.pop();
-    untracked.push({ path, status: 'added', added: same ? [] : lines.map((text, i) => ({ line: i + 1, text: text.replace(/\r$/, '') })) });
+    untracked.push({ path, status: 'added', added: lines.map((text, i) => ({ line: i + 1, text: cleanLine(text, i + 1) })) });
+  }
+  if (moved.size > 0) {
+    for (let i = 0; i < untracked.length; i += 200) {
+      const batch = untracked.slice(i, i + 200);
+      const ids = git(root, ['hash-object', '--', ...batch.map((f) => f.path)]).split('\n');
+      batch.forEach((f, n) => {
+        if (moved.has(ids[n])) f.added = [];
+      });
+    }
   }
   if (skipped.length > 0) console.error(`gatelocal: not checked (unreadable or over 2 MB): ${skipped.join(', ')}`);
   return { ref: 'working', files: [...tracked.files, ...untracked], readFile: read };
@@ -268,9 +330,25 @@ export function rangeChanges(repo: string, base: string): ChangeSet {
   return buildChangeSet(repo, `${mergeBase}..${head}`, [mergeBase, head], `${head}:`);
 }
 
+/** Where the history of `ref` and HEAD part; `ref` itself when they share none. */
+export function mergeBase(repo: string, ref: string): string {
+  const sha = git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
+  try {
+    return git(repo, ['merge-base', sha, 'HEAD']).trim();
+  } catch {
+    return sha;
+  }
+}
+
 /** Content of `path` at `ref`; null when the path does not exist there or is not a blob. */
-export function showFile(repo: string, ref: string, path: string): string | null {
+export function showFile(repo: string, ref: string, path: string, followed = 0): string | null {
   const spec = `${ref}:${path}`;
+  // A symlink's blob is its target: follow it, as reading the file on disk does.
+  const link = followed < 5 && git(repo, ['ls-tree', '--full-tree', ref, '--', path]).startsWith('120000 ');
+  if (link) {
+    const target = posix.normalize(posix.join(posix.dirname(path), git(repo, ['cat-file', 'blob', spec])));
+    return showFile(repo, ref, target, followed + 1);
+  }
   try {
     if (git(repo, ['cat-file', '-t', spec]).trim() !== 'blob') return null;
   } catch {
@@ -286,6 +364,8 @@ export function isIgnored(repo: string, path: string): boolean {
     return true;
   } catch (error) {
     if ((error as { status?: number }).status === 1) return false;
+    // Outside the repository or beyond a symlink: git cannot say, so it is not reported missing.
+    if (/outside (the )?repository|beyond a symbolic link/.test(String((error as { stderr?: string }).stderr))) return true;
     throw error;
   }
 }
@@ -300,7 +380,8 @@ export function repoRoot(repo: string): string {
  * an added line. Files with a NUL byte count as binary and get no added lines. Used to list the
  * findings that already exist in a tree (`baseline`).
  */
-export function treeChanges(repo: string, ref: string, include: (path: string) => boolean): ChangeSet {
+export function treeChanges(from: string, ref: string, include: (path: string) => boolean): ChangeSet {
+  const repo = repoRoot(from); // `ls-tree` lists only the folder it runs in
   const sha = git(repo, ['rev-parse', '--verify', `${ref}^{commit}`]).trim();
   const paths = git(repo, ['ls-tree', '-r', '-z', '--name-only', sha])
     .split('\0')
@@ -320,7 +401,7 @@ export function treeChanges(repo: string, ref: string, include: (path: string) =
           : content
               .replace(/\n$/, '')
               .split('\n')
-              .map((text, i) => ({ line: i + 1, text }));
+              .map((text, i) => ({ line: i + 1, text: cleanLine(text, i + 1) }));
       return { path, status: 'added' as const, added };
     }),
     readFile: read,

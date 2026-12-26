@@ -40,16 +40,23 @@ export function logPath(repo: string): string {
 
 export function readLog(path: string): LogEvent[] {
   if (!existsSync(path)) return [];
-  return readFileSync(path, 'utf8')
+  let bad = 0;
+  const events = readFileSync(path, 'utf8')
     .split('\n')
     .filter((l) => l.trim() !== '')
-    .map((l, i) => {
+    .flatMap((l): LogEvent[] => {
       try {
-        return JSON.parse(l) as LogEvent;
+        const event = JSON.parse(l) as LogEvent | null;
+        if (typeof event?.type === 'string') return [event];
       } catch {
-        throw new Error(`${path}:${i + 1}: not valid JSON`);
+        // counted below
       }
+      bad += 1;
+      return [];
     });
+  // One half-written line (a full disk, a killed process) must not stop `stats` and `report`.
+  if (bad > 0) console.error(`gatelocal: ${path}: ${bad} unreadable line(s) skipped`);
+  return events;
 }
 
 function append(path: string, events: LogEvent[]): void {

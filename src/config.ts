@@ -177,7 +177,16 @@ function globs(raw: Raw, key: string, where: string, fallback: string[] | null):
   if (!Array.isArray(v) || v.some((g) => typeof g !== 'string' || g.trim() === '')) {
     fail(where, `"${key}" must be a list of non-empty strings`);
   }
-  return v as string[];
+  const list = v as string[];
+  if (['files', 'companions'].includes(key) && list.length === 0) fail(where, `"${key}" is empty, so the rule could never fire`);
+  if (key !== 'modules' && key !== 'names') {
+    // These would silently match the wrong files.
+    for (const g of list) {
+      if (g.startsWith('!')) fail(where, `"${key}": "${g}" matches everything else; use "allow" for exceptions`);
+      if (g.endsWith('/')) fail(where, `"${key}": "${g}" matches no file; write "${g}**"`);
+    }
+  }
+  return list;
 }
 
 function regex(raw: Raw, key: string, where: string): RegExp {

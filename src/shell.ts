@@ -43,19 +43,44 @@ function withoutHereDocuments(text: string): string {
   return out.join('\n');
 }
 
+export interface Word {
+  text: string;
+  /** Had an unquoted `*`, `?`, `[` or a leading `~`: the shell expands it before git sees it. */
+  expands: boolean;
+}
+
+/** `{a,b}` of an unquoted word, as the shell writes it out; anything else stays as it is. */
+function braces(text: string): string[] {
+  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(text);
+  if (!m || m[1].endsWith('$')) return [text];
+  return m[2].split(',').flatMap((part) => braces(m[1] + part + m[3])).slice(0, 100);
+}
+
 /** The commands of a command line, each as its words with quotes removed. */
-export function shellCommands(line: string): string[][] {
-  // A here-document is data, not commands.
+export function shellWords(line: string): Word[][] {
   const text = withoutHereDocuments(line.replace(/\\\n/g, ' '));
-  const commands: string[][] = [];
-  let words: string[] = [];
+  const commands: Word[][] = [];
+  let words: Word[] = [];
   let word: string | null = null;
+  let expands = false;
+  let braced = true; // every `{`, `,` and `}` of the word so far is unquoted
+  let target = false; // the next word names a redirection's file
+  const literal = (chars: string) => {
+    if (/[{},]/.test(chars)) braced = false;
+    word = (word ?? '') + chars;
+  };
   const endWord = () => {
-    if (word !== null) words.push(word);
+    if (word !== null) {
+      if (target) target = false;
+      else for (const out of braced ? braces(word) : [word]) words.push({ text: out, expands });
+    }
     word = null;
+    expands = false;
+    braced = true;
   };
   const endCommand = () => {
     endWord();
+    target = false;
     if (words.length > 0) commands.push(words);
     words = [];
   };
@@ -63,31 +88,32 @@ export function shellCommands(line: string): string[][] {
     const c = text[i];
     if (c === "'") {
       const end = text.indexOf("'", i + 1);
-      word = (word ?? '') + text.slice(i + 1, end === -1 ? text.length : end);
+      literal(text.slice(i + 1, end === -1 ? text.length : end));
       i = end === -1 ? text.length : end;
     } else if (c === '"') {
-      word ??= '';
+      let quoted = '';
       for (i++; i < text.length && text[i] !== '"'; i++) {
         if (text[i] === '\\' && '"\\$`'.includes(text[i + 1] ?? '')) i++;
-        word += text[i];
+        quoted += text[i];
       }
+      literal(quoted);
     } else if (c === '\\') {
-      word = (word ?? '') + (text[++i] ?? '');
+      literal(text[++i] ?? '');
     } else if (c === '>' || c === '<') {
       // A redirection: drop it with its target.
       if (word !== null && /^\d+$/.test(word)) word = null;
       endWord();
       while (i + 1 < text.length && '<>&'.includes(text[i + 1])) i++;
-      while (text[i + 1] === ' ') i++;
-      while (i + 1 < text.length && !' \t\n;|&()<>'.includes(text[i + 1])) i++;
+      target = true;
     } else if (c === '#' && word === null) {
       while (i + 1 < text.length && text[i + 1] !== '\n') i++;
     } else if (';|&()\n'.includes(c)) {
       endCommand();
-      if (c === '(' || c === ')') commands.push([c]); // a subshell keeps its `cd` to itself
+      if (c === '(' || c === ')') commands.push([{ text: c, expands: false }]); // a subshell keeps its `cd` to itself
     } else if (c === ' ' || c === '\t') {
       endWord();
     } else {
+      if ('*?['.includes(c) || (c === '~' && word === null)) expands = true;
       word = (word ?? '') + c;
     }
   }
@@ -95,14 +121,31 @@ export function shellCommands(line: string): string[][] {
   return commands;
 }
 
+export function shellCommands(line: string): string[][] {
+  return shellWords(line).map((words) => words.map((w) => w.text));
+}
+
 /** Words that may stand before the program of a command. */
-const PREFIX = /^(?:[A-Za-z_]\w*=.*|sudo|command|time|exec|nohup|env|if|elif|while|until|then|do|else|!|\{)$/;
+const PREFIX = /^(?:[A-Za-z_]\w*=.*|sudo|command|time|exec|nohup|nice|env|if|elif|while|until|then|do|else|!|\{)$/;
+
+/** Index of the program of a command, after assignments, `sudo`, `timeout 10` and the like. */
+function programAt(words: string[]): number {
+  let i = 0;
+  for (;;) {
+    while (i < words.length && PREFIX.test(words[i])) i++;
+    if (words[i] !== 'timeout') return i;
+    for (i++; i < words.length && words[i].startsWith('-'); i++) if (words[i] === '-s' || words[i] === '-k') i++;
+    i++; // the duration
+  }
+}
 
 export interface Staging {
   /** Folder the git command runs in, relative parts still to be resolved in order. */
   dirs: string[];
   /** Pathspecs; empty means the whole repository. */
   paths: string[];
+  /** Paths and folders the shell expands (a glob or `~`) before git or `cd` sees them. */
+  expands: Set<string>;
   untracked: boolean;
   /** `add -f`: ignored files are staged too. */
   force: boolean;
@@ -116,12 +159,15 @@ export function stagings(line: string): Staging[] {
   const out: Staging[] = [];
   let cds: string[] = [];
   const outer: string[][] = [];
-  for (const words of shellCommands(line)) {
+  const expands = new Set<string>();
+  for (const parsed of shellWords(line)) {
+    const words = parsed.map((w) => w.text);
+    for (const w of parsed) if (w.expands) expands.add(w.text);
     if (words[0] === '(') outer.push([...cds]);
     if (words[0] === ')') cds = outer.pop() ?? [];
-    let i = 0;
-    while (i < words.length && PREFIX.test(words[i])) i++;
+    let i = programAt(words);
     if (words[i] === 'cd') {
+      while (words[i + 1] === '--' || words[i + 1] === '-L' || words[i + 1] === '-P') i++;
       if (words[i + 1] === '-') cds.pop();
       else if (words[i + 1]) cds.push(words[i + 1]);
       continue;
@@ -130,7 +176,7 @@ export function stagings(line: string): Staging[] {
     const dirs = [...cds];
     for (i++; i < words.length && words[i].startsWith('-'); i++) {
       if (words[i] === '-C') dirs.push(words[++i] ?? '.');
-      else if (words[i] === '-c') i++;
+      else if (/^(-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(words[i])) i++;
     }
     const sub = words[i] === 'stage' ? 'add' : words[i];
     if (sub !== 'add' && sub !== 'commit') continue;
@@ -139,6 +185,7 @@ export function stagings(line: string): Staging[] {
     let update = false;
     let force = false;
     let literal = false;
+    let dry = false;
     for (i++; i < words.length; i++) {
       const w = words[i];
       if (literal || !w.startsWith('-')) paths.push(w);
@@ -147,6 +194,7 @@ export function stagings(line: string): Staging[] {
         if (w === '--all') all = true;
         else if (w === '--update') update = true;
         else if (w === '--force') force = true;
+        else if (w === '--dry-run') dry = true;
         else if (sub === 'commit' && /^--(message|file|reuse-message|reedit-message|template|author|date)$/.test(w)) i++;
       } else {
         for (let k = 1; k < w.length; k++) {
@@ -158,13 +206,15 @@ export function stagings(line: string): Staging[] {
           else if (w[k] === 'a' && sub === 'commit') all = true;
           else if (w[k] === 'u' && sub === 'add') update = true;
           else if (w[k] === 'f' && sub === 'add') force = true;
+          else if (w[k] === 'n' && sub === 'add') dry = true;
         }
       }
     }
+    if (dry) continue; // nothing is staged
     if (sub === 'add') {
-      if (paths.length > 0 || all || update) out.push({ dirs, paths, untracked: !update, force });
+      if (paths.length > 0 || all || update) out.push({ dirs, paths, expands, untracked: !update, force });
     } else if (all || paths.length > 0) {
-      out.push({ dirs, paths: all ? [] : paths, untracked: false, force: false });
+      out.push({ dirs, paths: all ? [] : paths, expands, untracked: false, force: false });
     }
   }
   return out;

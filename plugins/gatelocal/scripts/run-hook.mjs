@@ -9,7 +9,7 @@
 //   the project has rules that cannot be checked, and Claude Code blocks the call with the reason.
 // - A broken rule file or bad input makes gatelocal exit 2, which also blocks (fail closed).
 //
-// Uses only Node.js built-ins; reads files and runs `git rev-parse` and `node`, nothing else.
+// Uses only Node.js built-ins; reads files and runs `git rev-parse`, `git ls-files` and `node`.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -41,14 +41,34 @@ if (typeof file === 'string') {
   while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
 }
 
-const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' });
-if (top.error) block(`cannot run git in ${dir}: ${top.error.message}`);
-if (top.status !== 0) process.exit(0); // not a git repository
-const root = top.stdout.trim();
+function git(at, args) {
+  const run = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: at, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
+  if (run.error) block(`cannot run git in ${at}: ${run.error.message}`);
+  return run;
+}
+
+/** The root of the repository holding `at`, or null outside one. Any other git failure blocks. */
+function repository(at) {
+  const run = git(at, ['rev-parse', '--show-toplevel']);
+  if (run.status === 0) return run.stdout.trim();
+  if (/not a git repository|must be run in a work tree/.test(run.stderr)) return null;
+  return block(`git cannot read the repository at ${at}: ${run.stderr.trim()}`);
+}
+
+const root = repository(dir);
+if (root === null) process.exit(0);
 if (!existsSync(join(root, 'gatelocal.yml'))) process.exit(0);
 
+// A repository's own copy is code from that repository: run it only for the project the session
+// was opened in, and only when it was installed there, not committed to it.
+const project = process.env.CLAUDE_PROJECT_DIR;
+const own =
+  typeof project === 'string' &&
+  existsSync(project) &&
+  repository(project) === root &&
+  git(root, ['ls-files', '--', 'node_modules/gatelocal']).stdout === '';
 const candidates = [
-  join(root, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs'),
+  ...(own ? [join(root, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs')] : []),
   join(pluginRoot, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs'),
 ];
 const bin = candidates.find((path) => existsSync(path));

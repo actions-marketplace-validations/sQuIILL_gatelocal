@@ -50,5 +50,7 @@ export function coveredFiles(rule: Rule, changes: ChangeSet): ChangedFile[] {
 }
 
 export function violation(rule: Rule, path: string, line: number | null, detail: string): Violation {
-  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail, level: rule.level, ruleVersion: ruleVersion(rule) };
+  // A minified line would otherwise be printed, logged and sent to the agent whole.
+  const short = detail.length > 500 ? `${detail.slice(0, 500)}… (${detail.length} characters)` : detail;
+  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail: short, level: rule.level, ruleVersion: ruleVersion(rule) };
 }
