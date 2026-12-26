@@ -63,7 +63,8 @@ export function backtest(repo: string, config: Config, since: string): BacktestR
       const changes = commitChanges(repo, c.sha);
       for (const v of runRules(config, changes)) {
         let fate: Fate = 'not_line_level';
-        const added = v.line === null ? undefined : changes.files.find((f) => f.path === v.path)?.added.find((l) => l.line === v.line);
+        const at = v.addedLine ?? v.line;
+        const added = at === null ? undefined : changes.files.find((f) => f.path === v.path)?.added.find((l) => l.line === at);
         if (added && added.text.trim() !== '') {
           const head = atHead(v.path);
           if (head === null) fate = 'file_gone_at_head';

@@ -126,10 +126,11 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   changed regex or kind is listed for review. A weakening is accepted when the rule's `reason`
   changed in the same edit.
 - `mark` records whether a finding was a real problem (`hit`) or a false alarm (`false`).
-- `stats` prints runs, findings and verdicts per ISO week.
+- `stats` prints runs, findings and verdicts per ISO week, then findings and verdicts per rule.
+  A problem that several runs logged counts once, also after its line moved.
 - `report` prints totals for one or more repositories (the current one by default) and lists
-  every finding not marked yet, each with the `mark` command that marks it. A problem logged
-  by several runs, such as a retried commit, counts once, and marking any of its ids marks it.
+  every finding not marked yet, each with the `mark` command that marks it. It counts problems
+  as `stats` does, and marking any id of a problem marks it.
 - `backtest` checks every first-parent commit since a date and writes a TSV with one row per
   finding.
 
@@ -157,7 +158,7 @@ With the [pre-commit](https://pre-commit.com) framework, add to `.pre-commit-con
 ```yaml
 repos:
   - repo: https://github.com/sQuIILL/gatelocal
-    rev: v0.5.0          # a tag or commit of this repository (0.4.0 or later)
+    rev: v0.5.1          # a tag or commit of this repository (0.4.0 or later)
     hooks:
       - id: gatelocal
         args: [--report-only]
@@ -266,8 +267,9 @@ Claude Code hook above is checked in Cursor too, and needs no second hook for it
 - An edit or a written file is checked with the line rules (`forbid-import`,
   `forbid-added-pattern`, `require-alongside`) on the lines it brings in. File-level rules do not
   run: writing a file is not committing it, and one edit never carries its companions.
-- A shell call with `git add` (paths, `.`, `-A`, `-u`) or `git commit -a` is checked with
-  `forbid-staged-path` on the files it would stage. `git -C DIR` and globs are not followed.
+- A shell call with `git add` or `git commit` (`-a` or paths) is checked with
+  `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
+  followed; variables, substitutions and scripts are not.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) is not checked before it is
   written, and some agents write files that way. The pre-commit hook and CI still check it.
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
@@ -277,7 +279,10 @@ Claude Code hook above is checked in Cursor too, and needs no second hook for it
 - A broken rule file or unreadable input exits with 2, which all three treat as a block.
   `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
   for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
-- The rule file defaults to `gatelocal.yml` at the root of the repository the agent works in.
+- The rule file defaults to `gatelocal.yml` at the root of the repository the call changes: the
+  one that holds the written file (another checkout or a worktree), else the one the agent works in.
+- A call that only writes the rule file is let through when that file is broken, so the agent can
+  repair it.
 
 ## In CI
 
@@ -305,7 +310,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: sQuIILL/gatelocal@v0.5.0   # a tag or commit of this repository (0.4.0 or later)
+      - uses: sQuIILL/gatelocal@v0.5.1   # a tag or commit of this repository (0.4.0 or later)
         with:
           weaken: ${{ github.event_name == 'pull_request' }}
           coverage: ${{ github.event_name == 'pull_request' }}

@@ -17,8 +17,9 @@ how the user learns whether a rule is right.
    Say in one sentence whether the added line breaks what the document says, and why.
 3. Ask the user to confirm your verdict for each finding, in batches of at most five. Never
    mark a finding without the user's answer: the verdict is theirs.
-4. Run the `gatelocal mark <id> hit|false` command `report` printed for each confirmed verdict.
-5. Run `npx gatelocal stats` and summarise per rule: findings, hits, false alarms.
+4. Run the `mark` command `report` printed for each confirmed verdict, starting it with
+   `npx gatelocal` when the project has a local install.
+5. Run `npx gatelocal stats` and summarise its per-rule table: findings, hits, false alarms.
 6. Recommend per rule, without changing `gatelocal.yml` unless asked:
    - mostly hits and enough findings to judge: raise `level` (`shadow` to `warn` to `enforce`);
    - mostly false alarms: narrow `files` or the pattern, or move the instruction to `prose:`;

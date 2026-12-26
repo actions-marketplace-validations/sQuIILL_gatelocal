@@ -25,6 +25,7 @@ import { git, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from 
 import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
 import { checkRule, type Violation } from './rules/index.js';
+import { stagings } from './shell.js';
 
 export type HookMode = 'shadow' | 'rules';
 
@@ -71,7 +72,7 @@ export function addedBetween(before: string | null, after: string): AddedLine[] 
   n.slice(p, n.length - s).forEach((text, i) => {
     const left = old.get(text) ?? 0;
     if (left > 0) old.set(text, left - 1);
-    else out.push({ line: p + i + 1, text });
+    else out.push({ line: p + i + 1, text: text.replace(/\r$/, '') });
   });
   return out;
 }
@@ -82,9 +83,23 @@ function str(input: Record<string, unknown>, key: string): string {
   return v;
 }
 
+/** Curly quotes read as straight ones; each is one character, so positions do not move. */
+function straight(text: string): string {
+  return text.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+}
+
+/** The edit as the agents apply it: they also match a CRLF file and curly quotes. */
 function applyEdit(content: string, oldString: string, newString: string, all: boolean, path: string): string {
-  if (!content.includes(oldString)) throw new Error(`hook: old_string not found in ${path}`);
-  return all ? content.split(oldString).join(newString) : content.replace(oldString, () => newString);
+  let from = oldString;
+  let to = newString;
+  if (!content.includes(from) && content.includes('\r\n') && !from.includes('\r')) {
+    from = from.replace(/\n/g, '\r\n');
+    to = to.replace(/\n/g, '\r\n');
+  }
+  if (content.includes(from)) return all ? content.split(from).join(to) : content.replace(from, () => to);
+  const at = straight(content).indexOf(straight(from));
+  if (from === '' || at === -1) throw new Error(`hook: old_string not found in ${path}`);
+  return content.slice(0, at) + to + content.slice(at + from.length);
 }
 
 /** `path` with symlinks resolved, also for a file that does not exist yet (its nearest existing folder). */
@@ -129,53 +144,72 @@ function workingTreeReader(root: string, override: Map<string, string>): (path: 
   };
 }
 
-/** Repo paths a `git add` / `git commit -a` in `command` would stage, or null when it stages nothing. */
+/** Repo paths the `git add` / `git commit` calls in `command` would stage, or null when they stage nothing. */
 export function stagedByCommand(command: string, root: string, cwd: string): ChangedFile[] | null {
-  const segments = command.split(/&&|\|\||;|\||\n/).map((s) => s.trim().split(/\s+/).filter(Boolean));
-  const listNul = (args: string[]) => git(root, args).split('\0').filter((p) => p !== '');
-  const changedTracked = (): ChangedFile[] => {
-    const parts = listNul(['diff', '--name-status', '--no-renames', '-z']);
-    const out: ChangedFile[] = [];
-    for (let i = 0; i + 1 < parts.length; i += 2) {
-      out.push({ path: parts[i + 1], status: parts[i] === 'D' ? 'deleted' : parts[i] === 'A' ? 'added' : 'modified', added: [] });
-    }
-    return out;
-  };
-  const untracked = (): ChangedFile[] => listNul(['ls-files', '--others', '--exclude-standard', '-z']).map((path) => ({ path, status: 'added' as const, added: [] }));
+  const calls = stagings(command);
+  if (calls.length === 0) return null;
   const files = new Map<string, ChangedFile>();
-  const addAll = (list: ChangedFile[]) => list.forEach((f) => files.set(f.path, f));
-  let staging = false;
-  for (const words of segments) {
-    const gi = words.indexOf('git');
-    if (gi === -1) continue;
-    // `git -c key=value add ...`: drop the config pairs. `git -C dir` is not followed.
-    const [sub, ...args] = words.slice(gi + 1).filter((w, i, all) => w !== '-c' && all[i - 1] !== '-c');
-    if (sub === 'add') {
-      staging = true;
-      const paths = args.filter((a) => !a.startsWith('-'));
-      if (args.some((a) => a === '-A' || a === '--all' || a === '-u' || a === '--update') || paths.includes('.')) {
-        addAll(changedTracked());
-        if (!args.includes('-u') && !args.includes('--update')) addAll(untracked());
-        continue;
+  for (const call of calls) {
+    let dir = cwd;
+    for (const next of call.dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
+    if (relative(canonical(root), canonical(dir)).startsWith('..')) continue; // another repository
+    // git expands folders and globs the same way for listing as for adding.
+    for (const spec of call.paths.length > 0 ? call.paths : [':/']) {
+      let changed: string[];
+      let untracked: string[] = [];
+      try {
+        changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', spec]);
+        if (call.untracked) {
+          untracked = listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', spec]);
+        }
+      } catch {
+        continue; // outside the repository: git refuses to add it too
       }
-      const tracked = new Map(changedTracked().map((f) => [f.path, f]));
-      for (const p of paths) {
-        if (/[*?[]/.test(p)) continue; // a glob the shell or git expands; not resolved here
-        const rel = relative(canonical(root), canonical(resolve(cwd, p))).split('\\').join('/');
-        if (rel.startsWith('..')) continue; // outside the repository
-        const known = tracked.get(rel);
-        if (known) files.set(rel, known);
-        else if (existsSync(join(root, rel)) && listNul(['ls-files', '-z', '--', rel]).length === 0) {
-          files.set(rel, { path: rel, status: 'added', added: [] }); // untracked: staging adds it
-        } // tracked and unchanged files stage nothing
-        else addAll([...tracked.values()].filter((f) => f.path.startsWith(`${rel}/`)));
+      for (let i = 0; i + 1 < changed.length; i += 2) {
+        const status = changed[i] === 'D' ? 'deleted' : changed[i] === 'A' ? 'added' : 'modified';
+        files.set(changed[i + 1], { path: changed[i + 1], status, added: [] });
       }
-    } else if (sub === 'commit' && args.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a))) {
-      staging = true;
-      addAll(changedTracked());
+      for (const path of untracked) files.set(path, { path, status: 'added', added: [] });
     }
   }
-  return staging ? [...files.values()] : null;
+  return [...files.values()];
+}
+
+function listNul(dir: string, args: string[]): string[] {
+  return git(dir, args).split('\0').filter((p) => p !== '');
+}
+
+/** The file a call writes, for file tools. */
+function targetPath(input: HookInput): string | null {
+  const file = input.tool_input.file_path;
+  return (input.tool_name === 'Write' || input.tool_name === 'Edit' || input.tool_name === 'MultiEdit') && typeof file === 'string'
+    ? resolve(input.cwd, file)
+    : null;
+}
+
+/**
+ * The repository the call changes: the one holding the written file (a worktree or another
+ * checkout may differ from the agent's folder), else the agent's. Null when there is none.
+ */
+export function callRoot(input: HookInput): string | null {
+  const file = targetPath(input);
+  if (file === null) return repoRoot(input.cwd);
+  let dir = dirname(file);
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  try {
+    return repoRoot(dir);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the call does nothing but write `file`: how an agent repairs a broken rule file. */
+export function writesOnly(input: HookInput, file: string): boolean {
+  const same = (path: string) => canonical(resolve(input.cwd, path)) === canonical(file);
+  const target = targetPath(input);
+  if (target !== null) return same(target);
+  if (input.tool_name !== 'apply_patch' || typeof input.tool_input.command !== 'string') return false;
+  return parsePatch(input.tool_input.command).every((op) => op.op !== 'delete' && same(op.path) && (op.op !== 'update' || op.moveTo === null));
 }
 
 /** The files an `apply_patch` call writes, and the content each has after it. */
@@ -215,7 +249,8 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
 
 /** Runs the rules that apply to this tool call. */
 export function checkToolCall(config: Config, input: HookInput): { ref: string; findings: Violation[] } | null {
-  const root = repoRoot(input.cwd);
+  const root = callRoot(input);
+  if (root === null) return null;
   const ref = `hook:${input.tool_name}`;
   let changes: ChangeSet;
   let kinds: ReadonlyArray<Rule['kind']>;
@@ -257,7 +292,7 @@ export function runHook(config: Config, input: HookInput, mode: HookMode, now = 
   if (input.hook_event_name !== undefined && input.hook_event_name !== 'PreToolUse') return silent;
   const result = checkToolCall(config, input);
   if (!result || result.findings.length === 0) return silent;
-  recordRun(logPath(repoRoot(input.cwd)), result.ref, result.findings, now);
+  recordRun(logPath(callRoot(input) as string), result.ref, result.findings, now);
   const said = (level: Violation['level']) => {
     const list = result.findings.filter((v) => v.level === level);
     return mode === 'rules' && list.length > 0 ? reason(list) : null;

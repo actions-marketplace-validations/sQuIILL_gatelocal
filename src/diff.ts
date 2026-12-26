@@ -109,7 +109,8 @@ export function parseAddedLines(patch: string): Map<string, AddedLine[]> {
       continue;
     }
     if (inHeader && line.startsWith('+++ ')) {
-      const target = unquoteGitPath(line.slice(4));
+      // git ends the header of a path with a space in it with a tab.
+      const target = unquoteGitPath(line.slice(4).replace(/\t$/, ''));
       if (target === '/dev/null') {
         current = null;
       } else {
@@ -127,12 +128,14 @@ export function parseAddedLines(patch: string): Map<string, AddedLine[]> {
       continue;
     }
     if (current && line.startsWith('+')) {
-      current.push({ line: nextLine, text: line.slice(1) });
+      current.push({ line: nextLine, text: line.slice(1).replace(/\r$/, '') });
       nextLine += 1;
     }
   }
   return result;
 }
+
+const TEXT_FILE = /\.(?:[mc]?[jt]sx?|json|ya?ml|toml|md|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|sql|html|css|scss|vue|svelte|env|txt)$|(?:^|\/)\.env[^/]*$/i;
 
 function buildChangeSet(
   repo: string,
@@ -142,7 +145,24 @@ function buildChangeSet(
 ): ChangeSet {
   const common = ['--no-color', '--no-ext-diff', '-M'];
   const names = parseNameStatus(git(repo, ['diff', ...common, '--name-status', '-z', ...diffArgs]));
-  const added = parseAddedLines(git(repo, ['diff', ...common, '-U0', ...diffArgs]));
+  // The person's git configuration must not change what the rules see: prefixes, text conversion,
+  // files treated as binary and merged hunks would all hide added lines.
+  const stable = ['--src-prefix=a/', '--dst-prefix=b/', '--no-textconv', '--inter-hunk-context=0'];
+  const added = parseAddedLines(git(repo, ['diff', ...common, ...stable, '-U0', ...diffArgs]));
+  // A source file with a NUL byte or a `-diff` attribute counts as binary and would have no lines.
+  // Only such files are read as text: images and archives stay unread.
+  const fields = git(repo, ['diff', ...common, '--numstat', '-z', ...diffArgs]).split('\0');
+  const binary = new Set<string>();
+  fields.forEach((field, i) => {
+    // A renamed file has an empty path here; the old and new path are the next two fields.
+    if (field.startsWith('-\t-\t')) binary.add(field.slice(4) || fields[i + 2]);
+  });
+  const forced = names.filter((f) => binary.has(f.path) && TEXT_FILE.test(f.path));
+  for (const f of forced) {
+    const paths = f.oldPath === undefined ? [f.path] : [f.oldPath, f.path];
+    const lines = parseAddedLines(git(repo, ['--literal-pathspecs', 'diff', ...common, ...stable, '--text', '-U0', ...diffArgs, '--', ...paths]));
+    added.set(f.path, lines.get(f.path) ?? []);
+  }
   const cache = new Map<string, string | null>();
   return {
     ref,

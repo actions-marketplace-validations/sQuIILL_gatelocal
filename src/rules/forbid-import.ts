@@ -136,7 +136,7 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
     }
     return null;
   };
-  return coveredFiles(rule, changes).flatMap((file) => {
+  return coveredFiles(rule, changes).flatMap((file): ReturnType<typeof violation>[] => {
     if (file.added.length === 0) return [];
     const content = changes.readFile(file.path);
     if (content === null) throw new Error(`${rule.id}: cannot read ${file.path} at ${changes.ref}`);
@@ -147,7 +147,14 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
         for (let n = imp.firstLine; n <= imp.lastLine; n++) if (addedLines.has(n)) return true;
         return false;
       })
-      .flatMap((imp) => {
+      .flatMap((imp): ReturnType<typeof violation>[] => {
+        const found = importViolations(imp);
+        if (addedLines.has(imp.firstLine)) return found;
+        let added = imp.firstLine;
+        while (!addedLines.has(added)) added++;
+        return found.map((v) => ({ ...v, addedLine: added }));
+      });
+    function importViolations(imp: ImportRef): ReturnType<typeof violation>[] {
         const which = taken(imp);
         if (which === null) return [];
         if (imp.specifier.startsWith('.')) {
@@ -162,6 +169,6 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
         }
         if (!forbiddenModule(imp.specifier)) return [];
         return [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier}${which}`)];
-      });
+    }
   });
 };
