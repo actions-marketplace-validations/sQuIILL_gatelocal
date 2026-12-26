@@ -125,7 +125,7 @@ describe('measurement', () => {
   ];
 
   it('counts a problem once after its line moved, in stats and report alike', () => {
-    expect(ruleStats(events)).toEqual([{ rule: 'nolog', findings: 1, hit: 1, false: 0, unmarked: 0 }]);
+    expect(ruleStats(events)).toEqual([{ rule: 'nolog', findings: 1, hit: 1, false: 0, unmarked: 0, older: 0 }]);
     expect(weeklyStats(events).map((w) => [w.runs, w.findings, w.hit])).toEqual([[1, 1, 1], [1, 0, 0]]);
     expect(summarize(events)).toMatchObject({ findings: 1, hit: 1, unmarked: 0 });
   });

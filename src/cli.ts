@@ -37,6 +37,7 @@ import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklySt
 import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
+import { ruleVersion } from './rules/types.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
 import { callRoot, runHook, writesOnly, type HookInput, type HookMode } from './hook.js';
@@ -223,15 +224,16 @@ function main(argv: string[]): number {
       }
       console.log('week\truns\tfindings\thit\tfalse\tunmarked');
       for (const w of weeks) console.log([w.week, w.runs, w.findings, w.hit, w.false, w.unmarked].join('\t'));
-      const rules = ruleStats(events);
+      // Without a rule file there are no levels to advise on; a broken one is still an error.
+      const config = existsSync(configPath) ? loadCheckedConfig(configPath) : null;
+      const rules = ruleStats(events, config ? new Map(config.rules.map((r) => [r.id, ruleVersion(r)])) : undefined);
       if (rules.length > 0) {
-        // Without a rule file there are no levels to advise on; a broken one is still an error.
-        const levels = existsSync(configPath) ? new Map(loadCheckedConfig(configPath).rules.map((r) => [r.id, r.level])) : null;
-        console.log(`\nrule\tlevel\tfindings\thit\tfalse\tunmarked\tfalse %${levels ? '\tnext' : ''}`);
+        const levels = config ? new Map(config.rules.map((r) => [r.id, r.level])) : null;
+        console.log(`\nrule\tlevel\tfindings\thit\tfalse\tunmarked\tfalse %\tolder${levels ? '\tnext' : ''}`);
         for (const r of rules) {
           const level = levels?.get(r.rule) ?? null;
           const share = falseShare(r);
-          const row = [r.rule, level ?? '-', r.findings, r.hit, r.false, r.unmarked, share === null ? '-' : Math.round(share * 100)];
+          const row = [r.rule, level ?? '-', r.findings, r.hit, r.false, r.unmarked, share === null ? '-' : Math.round(share * 100), r.older];
           if (levels) row.push(nextStep(r, level));
           console.log(row.join('\t'));
         }

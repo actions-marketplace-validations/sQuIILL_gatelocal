@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookOutput, parseHookInput } from '../src/agents.js';
 import { parseConfig } from '../src/config.js';
 import { runHook, type HookInput } from '../src/hook.js';
+import { ruleStats, type LogEvent } from '../src/log.js';
 import { nextStep } from '../src/readiness.js';
+import { ruleVersion } from '../src/rules/types.js';
 import { setupHooks } from '../src/setup.js';
 import { TempRepo } from './helpers.js';
 
@@ -119,7 +121,7 @@ describe('shell writes', () => {
 });
 
 describe('rule readiness', () => {
-  const stats = (hit: number, wrong: number) => ({ rule: 'r', findings: hit + wrong, hit, false: wrong, unmarked: 0 });
+  const stats = (hit: number, wrong: number) => ({ rule: 'r', findings: hit + wrong, hit, false: wrong, unmarked: 0, older: 0 });
   it('advises from the marks and the current level', () => {
     expect(nextStep(stats(3, 0), 'shadow')).toBe('mark 7 more to judge');
     expect(nextStep(stats(10, 0), 'shadow')).toBe('ready for warn');
@@ -129,13 +131,26 @@ describe('rule readiness', () => {
     expect(nextStep(stats(10, 0), null)).toBe('not in the rule file');
   });
 
+  it('does not judge a changed rule by the marks of its earlier version', () => {
+    const version = (extra: string) => ruleVersion(parseConfig(`${yaml}${extra}`).rules[0]);
+    expect(version("\n    level: shadow\n    reason: x")).toBe(version(''));
+    expect(version("\n    allow: ['gen/**']")).not.toBe(version(''));
+    const finding = (id: string, ruleV?: string): LogEvent => ({
+      type: 'finding', id, at: '2026-12-01T10:00:00.000Z', ref: 'staged', rule: 'nolog', kind: 'forbid-added-pattern',
+      path: `${id}.ts`, line: 1, detail: 'console.log(1)', message: 'm', source: 's', ruleVersion: ruleV,
+    });
+    const events: LogEvent[] = [finding('old', 'aaa'), finding('none'), finding('new', version('')), { type: 'mark', id: 'old', verdict: 'false', at: '2026-12-02T10:00:00.000Z' }];
+    expect(ruleStats(events, new Map([['nolog', version('')]]))[0]).toMatchObject({ findings: 1, false: 0, older: 2 });
+    expect(ruleStats(events)[0]).toMatchObject({ findings: 3, false: 1, older: 0 });
+  });
+
   it('is printed by stats', () => {
     const CLI = resolve(__dirname, '../src/cli.ts');
     const TSX = resolve(__dirname, '../node_modules/.bin/tsx');
     repo.write('gatelocal.yml', `${yaml}\n`).write('b.ts', 'console.log(1)\n').stage('b.ts');
     spawnSync(TSX, [CLI, 'check'], { cwd: repo.dir });
     const out = spawnSync(TSX, [CLI, 'stats'], { cwd: repo.dir, encoding: 'utf8' }).stdout;
-    expect(out).toContain('nolog\tenforce\t1\t0\t0\t1\t-\tmark 10 more to judge');
+    expect(out).toContain('nolog\tenforce\t1\t0\t0\t1\t-\t0\tmark 10 more to judge');
   });
 });
 

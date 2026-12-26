@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import picomatch from 'picomatch';
 import type { ChangeSet, ChangedFile } from '../diff.js';
 import type { Level, Rule } from '../config.js';
@@ -16,6 +17,18 @@ export interface Violation {
   detail: string;
   /** The rule's level when the finding was made. */
   level: Level;
+  /** Which version of the rule found it; findings logged before 0.6.1 have none. */
+  ruleVersion?: string;
+}
+
+/**
+ * Identifies what a rule flags: everything but its wording, level and examples. A narrowed or
+ * widened rule is a new version, so marks made on the old one do not judge it.
+ */
+export function ruleVersion(rule: Rule): string {
+  const { id, level, message, source, reason, tests, ...flags } = rule;
+  const text = JSON.stringify(flags, (_key, value: unknown) => (value instanceof RegExp ? String(value) : value));
+  return createHash('sha256').update(text).digest('hex').slice(0, 12);
 }
 
 export type RuleCheck<R extends Rule> = (rule: R, changes: ChangeSet) => Violation[];
@@ -33,5 +46,5 @@ export function coveredFiles(rule: Rule, changes: ChangeSet): ChangedFile[] {
 }
 
 export function violation(rule: Rule, path: string, line: number | null, detail: string): Violation {
-  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail, level: rule.level };
+  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail, level: rule.level, ruleVersion: ruleVersion(rule) };
 }

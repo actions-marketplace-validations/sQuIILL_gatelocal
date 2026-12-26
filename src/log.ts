@@ -104,6 +104,8 @@ export function isoWeek(at: string): string {
 
 /** One problem, however many runs logged it. */
 interface Group {
+  /** Rule versions that found it. */
+  versions: Set<string | undefined>;
   first: FindingEvent;
   newest: FindingEvent;
   verdict?: Verdict;
@@ -129,7 +131,8 @@ function grouped(events: LogEvent[]): Group[] {
     const index = nth.get(run) ?? 0;
     nth.set(run, index + 1);
     const key = `${same}\0${index}`;
-    const group = groups.get(key) ?? { first: e, newest: e, order: -1 };
+    const group = groups.get(key) ?? { versions: new Set<string | undefined>(), first: e, newest: e, order: -1 };
+    group.versions.add(e.ruleVersion);
     if (e.at >= group.newest.at) group.newest = e;
     const mark = marks.get(e.id);
     if (mark && mark.order > group.order) Object.assign(group, { verdict: mark.verdict, order: mark.order });
@@ -163,16 +166,23 @@ export interface RuleStats {
   hit: number;
   false: number;
   unmarked: number;
+  /** Problems only an earlier version of the rule found; not part of the counts above. */
+  older: number;
 }
 
-/** Counts per rule, for deciding which level a rule has earned. */
-export function ruleStats(events: LogEvent[]): RuleStats[] {
+/**
+ * Counts per rule, for deciding which level a rule has earned. With `current` (rule id to
+ * version), only what the rule as it is now found is counted.
+ */
+export function ruleStats(events: LogEvent[], current?: Map<string, string>): RuleStats[] {
   const rules = new Map<string, RuleStats>();
   for (const g of grouped(events)) {
     const rule = g.first.rule;
     let s = rules.get(rule);
-    if (!s) rules.set(rule, (s = { rule, findings: 0, hit: 0, false: 0, unmarked: 0 }));
-    count(s, g.verdict);
+    if (!s) rules.set(rule, (s = { rule, findings: 0, hit: 0, false: 0, unmarked: 0, older: 0 }));
+    const version = current?.get(rule);
+    if (version !== undefined && !g.versions.has(version)) s.older += 1;
+    else count(s, g.verdict);
   }
   return [...rules.values()].sort((a, b) => a.rule.localeCompare(b.rule));
 }

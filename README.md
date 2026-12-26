@@ -36,7 +36,7 @@ every commit against it, on your machine:
   happens and, in Claude Code and Codex, what a shell command wrote right after it, with the same
   rules; first it only logs. `setup` registers it.
 
-Status: early (0.6.0).
+Status: early (0.6.1).
 
 ## Example
 
@@ -133,8 +133,9 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
 - `stats` prints runs, findings and verdicts per ISO week, then a row per rule with its level,
   its share of false alarms and the next step the marks support. A rule is `ready for warn` or
   `ready for enforce` after 10 marked findings with at most 10% false alarms, and `noisy` from
-  5 marked findings with 30% or more. A problem that several runs logged counts once, also after
-  its line moved.
+  5 marked findings with 30% or more. A rule's row counts only what the rule found as it is now:
+  after you change what it flags, earlier findings move to the `older` column, as do findings
+  logged before 0.6.1. A problem that several runs logged counts once, also after its line moved.
 - `setup` adds the hook entries below to the agents' config files (see the next section).
 - `report` prints totals for one or more repositories (the current one by default) and lists
   every finding not marked yet, each with the `mark` command that marks it. It counts problems
@@ -166,7 +167,7 @@ With the [pre-commit](https://pre-commit.com) framework, add to `.pre-commit-con
 ```yaml
 repos:
   - repo: https://github.com/sQuIILL/gatelocal
-    rev: v0.6.0          # a tag or commit of this repository (0.4.0 or later)
+    rev: v0.6.1          # a tag or commit of this repository (0.4.0 or later)
     hooks:
       - id: gatelocal
         args: [--report-only]
@@ -350,7 +351,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: sQuIILL/gatelocal@v0.6.0   # a tag or commit of this repository (0.4.0 or later)
+      - uses: sQuIILL/gatelocal@v0.6.1   # a tag or commit of this repository (0.4.0 or later)
         with:
           weaken: ${{ github.event_name == 'pull_request' }}
           coverage: ${{ github.event_name == 'pull_request' }}
