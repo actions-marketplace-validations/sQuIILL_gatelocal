@@ -235,7 +235,8 @@ function buildChangeSet(
   });
   const candidates = names.filter((f) => f.status !== 'deleted' && binary.has(f.path));
   // The paths are relative to the root, also when `--repo` is a folder inside it.
-  const top = candidates.length > 0 ? repoRoot(repo) : repo;
+  // A bare repository has no root folder and needs none.
+  const top = candidates.length > 0 && git(repo, ['rev-parse', '--is-inside-work-tree']).trim() === 'true' ? repoRoot(repo) : repo;
   const marked = withoutDiff(top, candidates.map((f) => f.path).filter((p) => !TEXT_FILE.test(p) && !MEDIA_FILE.test(p)));
   const unread: string[] = [];
   for (const f of candidates) {
@@ -375,9 +376,11 @@ export function showFile(repo: string, ref: string, path: string, followed = 0):
   const link = followed < 5 && git(repo, ['ls-tree', '--full-tree', ref, '--', path]).startsWith('120000 ');
   if (link) {
     const to = git(repo, ['cat-file', 'blob', spec]);
-    // An absolute target may lie inside the repository too.
+    // A relative target is a path in the same commit; only an absolute one has to be located today.
     const full = resolve(repo, posix.dirname(path), to);
-    const inside = relative(realpathSync(repo), existsSync(full) ? realpathSync(full) : full).split(sep).join('/');
+    const inside = posix.isAbsolute(to)
+      ? relative(realpathSync(repo), existsSync(full) ? realpathSync(full) : full).split(sep).join('/')
+      : posix.normalize(posix.join(posix.dirname(path), to));
     if (inside !== '..' && !inside.startsWith('../') && !isAbsolute(inside)) return showFile(repo, ref, inside, followed + 1);
     // Outside the repository there is no history: both sides read the file as it is now.
     return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;

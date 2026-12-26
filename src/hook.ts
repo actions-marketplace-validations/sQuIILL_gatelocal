@@ -260,6 +260,15 @@ function stagingDir(call: Staging, start: string): string {
   return dir;
 }
 
+/** The names in a folder; none when it is not one or cannot be read, as the shell finds none. */
+function names(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+}
+
 /** What the shell makes of a glob: names in one folder per part, no dotfiles for `*`; itself if none. */
 function expandGlob(pattern: string, dir: string): string[] {
   const absolute = pattern.startsWith('/');
@@ -271,15 +280,19 @@ function expandGlob(pattern: string, dir: string): string[] {
     }
     const fits = picomatch(part, { dot: false, noglobstar: true });
     found = found.flatMap((f) => {
-      const at = resolve(dir, f === '' ? '.' : f);
-      if (!existsSync(at) || !statSync(at).isDirectory()) return [];
-      return readdirSync(at)
+      return names(resolve(dir, f === '' ? '.' : f))
         .filter((name) => fits(name))
         .map((name) => (f === '' || f === '/' ? f + name : `${f}/${name}`));
     });
     if (found.length > 2000) return [pattern];
   }
-  const real = found.filter((f) => lstatSync(resolve(dir, f), { throwIfNoEntry: false })); // a dangling link too
+  const real = found.filter((f) => {
+    try {
+      return lstatSync(resolve(dir, f), { throwIfNoEntry: false }) !== undefined; // a dangling link too
+    } catch {
+      return false; // a plain file where a folder is expected, a link loop, no access
+    }
+  });
   return real.length > 0 ? real : [pattern];
 }
 

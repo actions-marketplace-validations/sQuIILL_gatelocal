@@ -504,3 +504,15 @@ describe('second check of the audit fixes', () => {
     expect(showFile(repo.dir, 'HEAD~1', 'A.md')).toBe('one\n');
   });
 });
+
+it('expands a glob past a plain file and a link loop, and checks a binary commit in a bare repository', () => {
+  repo.write('packages/README.md', '1\n').write('packages/a/package.json', '{}\n');
+  symlinkSync('loop', join(repo.dir, 'packages/loop'));
+  expect(stagedByCommand('git add packages/*/package.json', repo.dir, repo.dir)?.map((f) => f.path)).toEqual(['packages/a/package.json']);
+  writeFileSync(join(repo.dir, 'x.png'), Buffer.from([0, 1, 2]));
+  repo.write('s.ts', 'console\n').git('add', 'x.png', 's.ts');
+  repo.git('commit', '-qm', 'binary');
+  const bare = join(repo.dir, 'bare.git');
+  repo.git('clone', '-q', '--bare', repo.dir, bare);
+  expect(commitChanges(bare, 'HEAD').files.find((f) => f.path === 's.ts')?.added).toHaveLength(1);
+});
