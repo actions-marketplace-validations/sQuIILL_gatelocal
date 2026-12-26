@@ -7,6 +7,9 @@ on:
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
+  # A pull request that changes a pack's result can still be stopped.
+  pull_request:
+    paths: ['src/**', 'scripts/**', 'packs/**', '.github/workflows/packs.yml']
   # A change to GateLocal or a pack shows its effect on the packs right away, not a week later.
   push:
     branches: [main]
@@ -28,6 +31,7 @@ jobs:
       - run: npm run eval:packs
 
   drift:
+    if: github.event_name != 'pull_request' # upstream documents, not the change
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
