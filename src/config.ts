@@ -182,7 +182,7 @@ function globs(raw: Raw, key: string, where: string, fallback: string[] | null):
   if (key !== 'modules' && key !== 'names') {
     // These would silently match the wrong files.
     for (const g of list) {
-      if (g.startsWith('!')) fail(where, `"${key}": "${g}" matches everything else; use "allow" for exceptions`);
+      if (g.startsWith('!') && !g.startsWith('!(')) fail(where, `"${key}": "${g}" matches everything else; use "allow" for exceptions`);
       if (g.endsWith('/')) fail(where, `"${key}": "${g}" matches no file; write "${g}**"`);
     }
   }

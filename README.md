@@ -303,7 +303,8 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
   followed, also into another checkout (a worktree, a neighbouring repository, or a nested one with
   its own rule file), which is checked with its own rule file next to the agent's; variables,
-  substitutions, `xargs` and scripts are not, and `PowerShell`, `NotebookEdit` and `Monitor` calls
+  substitutions, `xargs`, scripts and files the same command creates are not (the pre-commit hook
+  catches those), and `PowerShell`, `NotebookEdit` and `Monitor` calls
   are not checked.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is

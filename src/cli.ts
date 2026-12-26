@@ -103,7 +103,7 @@ function main(argv: string[]): number {
   // An option or argument a command does not take is refused: ignored, it would check something else.
   const allowed = OPTIONS[command];
   if (allowed) {
-    const extra = argv.filter((a) => a.startsWith('--')).map((a) => a.slice(2).split('=')[0]).find((name) => name !== 'repo' && !allowed.includes(name));
+    const extra = argv.slice(0, argv.indexOf('--') === -1 ? argv.length : argv.indexOf('--')).filter((a) => a.startsWith('--')).map((a) => a.slice(2).split('=')[0]).find((name) => name !== 'repo' && !allowed.includes(name));
     if (extra !== undefined) return usage(`${command}: --${extra} is not an option of this command`);
     if (rest.length > 0 && command !== 'mark' && command !== 'report') return usage(`${command}: unexpected argument "${rest[0]}"`);
     for (const [name, value] of Object.entries(values)) if (value === '') return usage(`${command}: --${name} is empty`);

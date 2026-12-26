@@ -3,6 +3,7 @@
  * (`<git-common-dir>/gatelocal/log.jsonl`), so it is never tracked and needs no .gitignore entry.
  * Verdicts are separate `mark` events; nothing is rewritten.
  */
+import { shorten } from './rules/types.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -77,7 +78,7 @@ export function recordRun(path: string, ref: string, findings: Violation[], now 
     const key = `${v.rule}\0${v.path}\0${v.line}\0${v.detail}`;
     const index = seen.get(key) ?? 0;
     seen.set(key, index + 1);
-    return { type: 'finding', id: findingId(v, at, index), at, ref, ...v };
+    return { type: 'finding', id: findingId(v, at, index), at, ref, ...v, detail: shorten(v.detail) };
   });
   append(path, [{ type: 'run', at, ref, findings: findings.length }, ...events]);
   return events;

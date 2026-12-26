@@ -3,8 +3,8 @@
  * Only read-only git commands are used.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
-import { join, posix } from 'node:path';
+import { lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
 
 /** The id of the empty tree, which depends on the repository's hash function. */
 function emptyTree(repo: string): string {
@@ -182,6 +182,18 @@ export function looksUtf16(content: string): boolean {
   return (!nul(0) && nul(1) && !nul(2) && nul(3)) || (at === 2 && nul(0) && !nul(1) && nul(2));
 }
 
+const MEDIA_FILE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|mp[34]|mov|avi|wav|ogg|webm|woff2?|ttf|otf|eot|db|sqlite|bin|exe|dll|so|dylib|wasm|class|jar)$/i;
+
+/** Which of `paths` have their diff switched off by an attribute (`-diff` or `binary`). */
+function withoutDiff(repo: string, paths: string[]): Set<string> {
+  const marked = new Set<string>();
+  for (let i = 0; i < paths.length; i += 200) {
+    const out = git(repo, ['check-attr', '-z', 'diff', '--', ...paths.slice(i, i + 200)]).split('\0');
+    for (let n = 0; n + 2 < out.length; n += 3) if (out[n + 2] === 'unset') marked.add(out[n]);
+  }
+  return marked;
+}
+
 /** Says which changed files the line rules could not read, instead of passing them in silence. */
 function reportUnread(paths: string[]): void {
   if (paths.length > 0) console.error(`gatelocal: not checked (UTF-16 text): ${paths.join(', ')}`);
@@ -218,10 +230,20 @@ function buildChangeSet(
     // A renamed file has an empty path here; the old and new path are the next two fields.
     if (field.startsWith('-\t-\t')) binary.add(field.slice(4) || fields[i + 2]);
   });
+  const candidates = names.filter((f) => f.status !== 'deleted' && binary.has(f.path));
+  const marked = withoutDiff(repo, candidates.map((f) => f.path).filter((p) => !TEXT_FILE.test(p) && !MEDIA_FILE.test(p)));
   const unread: string[] = [];
-  for (const f of names) {
-    if (f.status === 'deleted' || !binary.has(f.path)) continue;
-    const content = readFile(f.path);
+  for (const f of candidates) {
+    // Only source files and files a `-diff` attribute hides: a binary asset is not worth reading.
+    if (!TEXT_FILE.test(f.path) && !marked.has(f.path)) continue;
+    let content: string | null;
+    try {
+      content = readFile(f.path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOBUFS') throw error;
+      console.error(`gatelocal: not checked (too large): ${f.path}`);
+      continue;
+    }
     if (content === null) continue;
     if (looksUtf16(content)) {
       unread.push(f.path);
@@ -346,8 +368,12 @@ export function showFile(repo: string, ref: string, path: string, followed = 0):
   // A symlink's blob is its target: follow it, as reading the file on disk does.
   const link = followed < 5 && git(repo, ['ls-tree', '--full-tree', ref, '--', path]).startsWith('120000 ');
   if (link) {
-    const target = posix.normalize(posix.join(posix.dirname(path), git(repo, ['cat-file', 'blob', spec])));
-    return showFile(repo, ref, target, followed + 1);
+    const to = git(repo, ['cat-file', 'blob', spec]);
+    const target = posix.normalize(posix.join(posix.dirname(path), to));
+    if (!posix.isAbsolute(to) && target !== '..' && !target.startsWith('../')) return showFile(repo, ref, target, followed + 1);
+    // Outside the repository there is no history: both sides read the file as it is now.
+    const full = resolve(repo, posix.dirname(path), to);
+    return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
   }
   try {
     if (git(repo, ['cat-file', '-t', spec]).trim() !== 'blob') return null;

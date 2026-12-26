@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
@@ -402,7 +402,7 @@ describe('audit of 2026-12-26', () => {
       'cd -- "my dir" && git add ../.env',
       'timeout 10 git add .env',
       'git --git-dir .git add .env',
-      'cp .env prod.env && git add prod.env',
+      'git add &>log .env',
     ]) {
       expect(hook(command).stdout, command).toContain('deny');
     }
@@ -441,4 +441,42 @@ it('tells UTF-16 text from a binary file', () => {
   const utf16 = Buffer.from('# API key\n', 'utf16le');
   for (const bytes of [utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), utf16])]) expect(looksUtf16(bytes.toString('utf8'))).toBe(true);
   expect(looksUtf16(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46]).toString('utf8'))).toBe(false);
+});
+
+describe('what a check of the audit fixes found', () => {
+  it('does not work through every combination of pasted braces', () => {
+    const json = Array.from({ length: 30 }, (_, i) => `{"id":${i},"name":"x"}`).join(',');
+    const started = Date.now();
+    stagings(`cat > d.json <<'END-JSON'\n[${json}]\nEND-JSON`);
+    stagings(`git add {${'1,'.repeat(60_000)}`);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('invents no file from variables, globs or folders that do not exist yet', () => {
+    repo.write('packages/a/lock.json', '1\n').write('packages/b/x', '1\n').write('docs/ok.json', '1\n').write('packages/c/deep/s.json', '1\n');
+    const staged = (command: string) => stagedByCommand(command, repo.dir, repo.dir)?.map((f) => f.path).sort();
+    for (const command of ['git add "$f"', 'git add $(git ls-files)', 'mkdir p && cd p && git add i.ts', 'git add new/']) {
+      expect(staged(command), command).toEqual([]);
+    }
+    expect(staged('git add packages/*/lock.json')).toEqual(['packages/a/lock.json']);
+    expect(staged('git add **/*.json')).toContain('packages/c/deep/s.json');
+    expect(staged('ls packages/*.json && git add "packages/*.json"')).toContain('packages/c/deep/s.json');
+  });
+
+  it('keeps long details whole for baselines, allows extglobs and a Write over UTF-16', () => {
+    const config = parseConfig(`version: 1\nrules:\n  - { id: log, kind: forbid-added-pattern, files: ['!(*.test).ts'], pattern: 'console', message: m, source: 'A.md:1' }\n`);
+    repo.write('a.ts', `console.log('${'x'.repeat(600)}')\n`).git('add', '-A');
+    expect(runRules(config, stagedChanges(repo.dir))[0].detail.length).toBeGreaterThan(600);
+    writeFileSync(join(repo.dir, 'w.ts'), Buffer.from('ok\n', 'utf16le'));
+    const write: HookInput = { cwd: repo.dir, tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'w.ts'), content: 'console.log(1)\n' } };
+    expect(runHook(config, write, 'rules').deny).toContain('w.ts');
+  });
+
+  it('reads -diff files but no binary assets', () => {
+    repo.write('.gitattributes', '*.tf -diff\n').write('main.tf', 'console\n').git('add', '-A');
+    writeFileSync(join(repo.dir, 'model.dat'), Buffer.alloc(3_000_000));
+    repo.git('add', 'model.dat');
+    const config = parseConfig(`version: 1\nrules:\n  - { id: log, kind: forbid-added-pattern, files: ['**'], pattern: 'console', message: m, source: 'A.md:1' }\n`);
+    expect(runRules(config, stagedChanges(repo.dir)).map((v) => v.path)).toEqual(['main.tf']);
+  });
 });

@@ -18,6 +18,7 @@
  * Fail closed: an unreadable rule file or hook input throws, and the CLI exits 2, which blocks
  * the call. Only reads files and runs read-only git commands, like the rest of the CLI.
  */
+import { shorten } from './rules/types.js';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import picomatch from 'picomatch';
@@ -130,7 +131,9 @@ function editedFile(tool: string, input: Record<string, unknown>, root: string, 
   const full = join(root, rel);
   const before = existsSync(full) ? readFileSync(full, 'utf8') : null;
   const path = rel.split('\\').join('/');
+  // A Write gives the whole new text, so it is checked as a new file; an edit of UTF-16 cannot be.
   if (before !== null && looksUtf16(before)) {
+    if (tool === 'Write') return { path, before: null, after: str(input, 'content') };
     console.error(`gatelocal: not checked (UTF-16 text): ${path}`);
     return null;
   }
@@ -192,15 +195,6 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
           continue; // outside the repository: git refuses to add it too
         }
       }
-    }
-    // A file the command itself creates before adding it (`cp .env prod.env && git add prod.env`).
-    if (!call.untracked) continue;
-    for (const spec of specs) {
-      if (/^:|[*?[]/.test(spec)) continue;
-      const full = resolve(dir, spec);
-      const path = relative(canonical(root), canonical(full)).split('\\').join('/');
-      if (path === '' || outside(path) || existsSync(full) || files.has(path)) continue;
-      if (listNul(dir, ['ls-files', '-z', '--', spec]).length === 0) files.set(path, { path, status: 'added', added: [] });
     }
   }
   return [...files.values()];
@@ -285,7 +279,8 @@ function expandGlob(pattern: string, dir: string): string[] {
     });
     if (found.length > 2000) return [pattern];
   }
-  return found.length > 0 ? found : [pattern];
+  const real = found.filter((f) => existsSync(resolve(dir, f)));
+  return real.length > 0 ? real : [pattern];
 }
 
 /** The pathspecs git receives, with the shell's own expansion done. */
@@ -293,7 +288,8 @@ function pathspecs(call: Staging, dir: string): string[] {
   return call.paths.flatMap((spec) => {
     if (!call.expands.has(spec)) return [spec];
     const path = home(spec, call.expands);
-    return /[*?[]/.test(path) ? expandGlob(path, dir) : [path];
+    // zsh recurses on `**` as git's own pattern does, so that one is left to git.
+    return /[*?[]/.test(path) && !path.includes('**') ? expandGlob(path, dir) : [path];
   });
 }
 
@@ -402,7 +398,7 @@ export function checkToolCall(config: Config, input: HookInput, root: string): {
 
 function reason(findings: Violation[]): string {
   return findings
-    .map((v) => `GateLocal [${v.rule}] ${v.path}${v.line ? `:${v.line}` : ''}: ${v.message} (${v.source}). Found: ${v.detail}`)
+    .map((v) => `GateLocal [${v.rule}] ${v.path}${v.line ? `:${v.line}` : ''}: ${v.message} (${v.source}). Found: ${shorten(v.detail)}`)
     .join('\n');
 }
 

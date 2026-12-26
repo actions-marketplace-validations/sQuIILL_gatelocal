@@ -49,8 +49,11 @@ export function coveredFiles(rule: Rule, changes: ChangeSet): ChangedFile[] {
   return changes.files.filter((f) => f.status !== 'deleted' && inScope(f.path) && !exempt(f.path));
 }
 
+/** A detail fit to print, log or send to an agent: a minified line can be hundreds of KB. */
+export function shorten(detail: string): string {
+  return detail.length > 500 ? `${detail.slice(0, 500)}… (${detail.length} characters)` : detail;
+}
+
 export function violation(rule: Rule, path: string, line: number | null, detail: string): Violation {
-  // A minified line would otherwise be printed, logged and sent to the agent whole.
-  const short = detail.length > 500 ? `${detail.slice(0, 500)}… (${detail.length} characters)` : detail;
-  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail: short, level: rule.level, ruleVersion: ruleVersion(rule) };
+  return { rule: rule.id, kind: rule.kind, path, line, message: rule.message, source: rule.source, detail, level: rule.level, ruleVersion: ruleVersion(rule) };
 }

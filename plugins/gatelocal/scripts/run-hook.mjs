@@ -11,7 +11,7 @@
 //
 // Uses only Node.js built-ins; reads files and runs `git rev-parse`, `git ls-files` and `node`.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,7 +66,9 @@ const own =
   typeof project === 'string' &&
   existsSync(project) &&
   repository(project) === root &&
-  git(root, ['ls-files', '--', 'node_modules/gatelocal']).stdout === '';
+  // Committed under any spelling (a case-insensitive disk), or `node_modules` linked elsewhere.
+  git(root, ['ls-files', '--', ':(icase)node_modules']).stdout === '' &&
+  lstatSync(join(root, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() === true;
 const candidates = [
   ...(own ? [join(root, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs')] : []),
   join(pluginRoot, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs'),

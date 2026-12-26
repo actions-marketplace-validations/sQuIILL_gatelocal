@@ -49,11 +49,20 @@ export interface Word {
   expands: boolean;
 }
 
-/** `{a,b}` of an unquoted word, as the shell writes it out; anything else stays as it is. */
+/**
+ * `{a,b}` of an unquoted word, as the shell writes it out. A word with more groups than a path
+ * list has (pasted JSON, say) stays as it is: every group doubles the work.
+ */
 function braces(text: string): string[] {
-  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(text);
-  if (!m || m[1].endsWith('$')) return [text];
-  return m[2].split(',').flatMap((part) => braces(m[1] + part + m[3])).slice(0, 100);
+  if (text.length > 1000 || (text.match(/\{/g)?.length ?? 0) > 6) return [text];
+  for (const m of text.matchAll(/\{([^{}]*)\}/g)) {
+    if (!m[1].includes(',') || text[m.index - 1] === '$') continue;
+    const head = text.slice(0, m.index);
+    const tail = text.slice(m.index + m[0].length);
+    const parts = m[1].split(',');
+    return parts.length > 20 ? [text] : parts.flatMap((part) => braces(head + part + tail)).slice(0, 100);
+  }
+  return [text];
 }
 
 /** The commands of a command line, each as its words with quotes removed. */
@@ -107,6 +116,8 @@ export function shellWords(line: string): Word[][] {
       target = true;
     } else if (c === '#' && word === null) {
       while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+    } else if (c === '&' && text[i + 1] === '>') {
+      continue; // `&>file` redirects, it does not end the command
     } else if (';|&()\n'.includes(c)) {
       endCommand();
       if (c === '(' || c === ')') commands.push([{ text: c, expands: false }]); // a subshell keeps its `cd` to itself
@@ -159,10 +170,11 @@ export function stagings(line: string): Staging[] {
   const out: Staging[] = [];
   let cds: string[] = [];
   const outer: string[][] = [];
-  const expands = new Set<string>();
+  const expandedDirs = new Set<string>();
   for (const parsed of shellWords(line)) {
     const words = parsed.map((w) => w.text);
-    for (const w of parsed) if (w.expands) expands.add(w.text);
+    // Per command: the same text may be quoted in one place and not in another.
+    const expands = new Set([...expandedDirs, ...parsed.filter((w) => w.expands).map((w) => w.text)]);
     if (words[0] === '(') outer.push([...cds]);
     if (words[0] === ')') cds = outer.pop() ?? [];
     let i = programAt(words);
@@ -170,6 +182,7 @@ export function stagings(line: string): Staging[] {
       while (words[i + 1] === '--' || words[i + 1] === '-L' || words[i + 1] === '-P') i++;
       if (words[i + 1] === '-') cds.pop();
       else if (words[i + 1]) cds.push(words[i + 1]);
+      if (words[i + 1] && expands.has(words[i + 1])) expandedDirs.add(words[i + 1]);
       continue;
     }
     if (words[i]?.split('/').pop() !== 'git') continue;

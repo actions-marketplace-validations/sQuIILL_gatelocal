@@ -1,4 +1,5 @@
 import { basename } from 'node:path';
+import { shorten } from './rules/types.js';
 import type { RepoSummary } from './log.js';
 import type { Violation } from './rules/index.js';
 
@@ -24,7 +25,7 @@ export function formatReport(ref: string, findings: Violation[], ids?: string[],
   for (const { v, id } of shown) {
     const loc = v.line === null ? v.path : `${v.path}:${v.line}`;
     const level = v.level === 'warn' ? '  (warn)' : '';
-    lines.push('', `  ${loc}  [${v.rule}]${level}  ${v.detail}`, `      ${v.message}  (${v.source})`);
+    lines.push('', `  ${loc}  [${v.rule}]${level}  ${shorten(v.detail)}`, `      ${v.message}  (${v.source})`);
     if (id) lines.push(`      id ${id} → gatelocal mark ${id} hit|false`);
   }
   if (tail.length > 0) lines.push('', ...tail);
@@ -39,7 +40,7 @@ export function formatGithub(findings: Violation[]): string {
     .filter((v) => v.level !== 'shadow')
     .map((v) => {
       const props = [`file=${prop(v.path)}`, ...(v.line === null ? [] : [`line=${v.line}`]), `title=${prop(`GateLocal ${v.rule}`)}`];
-      return `::${v.level === 'enforce' ? 'error' : 'warning'} ${props.join(',')}::${data(`${v.message} (${v.source}): ${v.detail}`)}`;
+      return `::${v.level === 'enforce' ? 'error' : 'warning'} ${props.join(',')}::${data(`${v.message} (${v.source}): ${shorten(v.detail)}`)}`;
     })
     .join('\n');
 }
@@ -57,7 +58,7 @@ export function formatSarif(findings: Violation[]): string {
   const results = shown.map((v) => ({
     ruleId: v.rule,
     level: SARIF_LEVEL[v.level],
-    message: { text: `${v.message} (${v.source}): ${v.detail}` },
+    message: { text: `${v.message} (${v.source}): ${shorten(v.detail)}` },
     locations: [
       {
         physicalLocation: {
@@ -88,7 +89,7 @@ export function formatSummaries(rows: { repo: string; summary: RepoSummary }[]):
     const loc = f.line === null ? f.path : `${f.path}:${f.line}`;
     lines.push(
       '',
-      `  ${basename(repo)}  ${f.at.slice(0, 10)}  ${loc}  [${f.rule}]  ${f.detail}`,
+      `  ${basename(repo)}  ${f.at.slice(0, 10)}  ${loc}  [${f.rule}]  ${shorten(f.detail)}`,
       `      ${f.message}  (${f.source})`,
       `      gatelocal mark ${f.id} hit|false --repo ${/[^\w./-]/.test(repo) ? `'${repo.replace(/'/g, "'\\''")}'` : repo}`,
     );
