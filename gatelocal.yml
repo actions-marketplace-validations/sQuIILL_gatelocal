@@ -10,6 +10,7 @@ prose:
   - AGENTS.md:42   # plugin launcher uses only built-ins: tests/plugin.test.ts runs it from a folder without node_modules
   - AGENTS.md:43   # plugin version equals the package version: checked by tests/plugin.test.ts
   - AGENTS.md:44   # describes where the integrations live; CI runs the action job itself
+  - AGENTS.md:48   # how to release: a process for a person and an agent, not a diff rule
 
 rules:
   - id: no-network-in-src
