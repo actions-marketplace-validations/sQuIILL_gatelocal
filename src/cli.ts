@@ -22,7 +22,7 @@
  *
  * Exit 2 on a usage, config or git error. Nothing leaves the machine.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { backtest, backtestSummary, backtestTsv } from './backtest.js';
@@ -30,12 +30,12 @@ import { applyBaseline, buildBaseline, formatBaseline, loadBaseline } from './ba
 import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
 import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
-import { logPath, readLog, recordMark, recordRun, summarize, weeklyStats, type Verdict } from './log.js';
+import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
-import { runHook, type HookMode } from './hook.js';
+import { callRoot, runHook, writesOnly, type HookMode } from './hook.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
 const USAGE = `Usage:
@@ -148,9 +148,25 @@ function main(argv: string[]): number {
       const agent = values.agent as Agent;
       if (!AGENTS.includes(agent)) return usage(`hook: --agent must be one of ${AGENTS.join(', ')}, not "${agent}"`);
       const input = parseHookInput(readFileSync(0, 'utf8'), agent);
-      // The rule file defaults to gatelocal.yml at the root of the repository the agent works in.
-      const hookConfig = values.config ? configPath : resolve(repoRoot(input.cwd), 'gatelocal.yml');
-      const output = hookOutput(runHook(loadCheckedConfig(hookConfig), input, mode), agent);
+      // The rule file defaults to gatelocal.yml at the root of the repository the call changes. Another
+      // repository than the agent's without one has no rules; the agent's own must have it.
+      const changed = callRoot(input);
+      let hookConfig = configPath;
+      if (!values.config && changed !== null) {
+        hookConfig = resolve(changed, 'gatelocal.yml');
+        if (!existsSync(hookConfig) && changed !== repoRoot(input.cwd)) return allow(agent);
+      }
+      if (changed === null) return allow(agent);
+      let config: Config;
+      try {
+        config = loadCheckedConfig(hookConfig);
+      } catch (error) {
+        // Refusing this too would leave the agent no way to repair the rule file.
+        if (!writesOnly(input, hookConfig)) throw error;
+        console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
+        return allow(agent);
+      }
+      const output = hookOutput(runHook(config, input, mode), agent);
       if (output) console.log(JSON.stringify(output));
       return 0;
     }
@@ -184,13 +200,19 @@ function main(argv: string[]): number {
     }
     case 'stats': {
       const path = logPath(repo);
-      const weeks = weeklyStats(readLog(path));
+      const events = readLog(path);
+      const weeks = weeklyStats(events);
       if (weeks.length === 0) {
         console.log(`No runs logged yet in ${path}.`);
         return 0;
       }
       console.log('week\truns\tfindings\thit\tfalse\tunmarked');
       for (const w of weeks) console.log([w.week, w.runs, w.findings, w.hit, w.false, w.unmarked].join('\t'));
+      const rules = ruleStats(events);
+      if (rules.length > 0) {
+        console.log('\nrule\tfindings\thit\tfalse\tunmarked');
+        for (const r of rules) console.log([r.rule, r.findings, r.hit, r.false, r.unmarked].join('\t'));
+      }
       return 0;
     }
     case 'report': {
@@ -212,8 +234,13 @@ function main(argv: string[]): number {
         console.error('backtest needs --since (a date git understands, e.g. 2026-08-28)');
         return 2;
       }
+      const since = gitDate(values.since);
+      if (since === null) {
+        console.error(`backtest: --since "${values.since}" is not a date (use YYYY-MM-DD, or e.g. "2 weeks ago")`);
+        return 2;
+      }
       const config = loadCheckedConfig(configPath);
-      const result = backtest(repo, config, values.since);
+      const result = backtest(repo, config, since);
       const out = resolve(values.out ?? 'backtest.tsv');
       writeFileSync(out, backtestTsv(result));
       console.log(backtestSummary(result));
@@ -224,6 +251,25 @@ function main(argv: string[]): number {
       console.error(`Unknown command "${command}"\n${USAGE}`);
       return 2;
   }
+}
+
+/**
+ * git fills an unreadable date with the current moment and a bare date with the current time of
+ * day, both of which drop commits without a word: accept what it reads right, from midnight.
+ */
+function gitDate(since: string): string | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(since)) {
+    const day = new Date(`${since}T00:00:00Z`);
+    return !Number.isNaN(day.getTime()) && day.toISOString().startsWith(since) ? `${since} 00:00:00` : null;
+  }
+  return /^(\d{4}-\d{2}-\d{2}[ T][\d:+Z.-]+|yesterday|\d+[ .](second|minute|hour|day|week|month|year)s?[ .]ago)$/.test(since) ? since : null;
+}
+
+/** Lets a hooked call run without checking it. */
+function allow(agent: Agent): number {
+  const output = hookOutput({ findings: [], deny: null, warn: null }, agent);
+  if (output) console.log(JSON.stringify(output));
+  return 0;
 }
 
 function usage(problem: string): number {

@@ -8,6 +8,8 @@ export interface Violation {
   path: string;
   /** 1-based line in the file after the change; null for file-level findings. */
   line: number | null;
+  /** The added line that brought the finding in, when `line` is an unchanged first line of it. */
+  addedLine?: number;
   message: string;
   source: string;
   /** What exactly was found, e.g. the offending line or the missing companion. */

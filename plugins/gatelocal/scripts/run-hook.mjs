@@ -24,15 +24,25 @@ function block(message) {
 
 const stdin = readFileSync(0, 'utf8');
 let cwd;
+let file;
 try {
-  cwd = JSON.parse(stdin).cwd;
+  const event = JSON.parse(stdin);
+  cwd = event.cwd;
+  file = event.tool_input?.file_path;
 } catch {
   // Let gatelocal report the malformed input; it exits 2.
 }
 if (typeof cwd !== 'string') cwd = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
 
-const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' });
-if (top.error) block(`cannot run git in ${cwd}: ${top.error.message}`);
+// A written file may be in another checkout than the agent's (a worktree): its rules apply.
+let dir = cwd;
+if (typeof file === 'string') {
+  dir = dirname(resolve(cwd, file));
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+}
+
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' });
+if (top.error) block(`cannot run git in ${dir}: ${top.error.message}`);
 if (top.status !== 0) process.exit(0); // not a git repository
 const root = top.stdout.trim();
 if (!existsSync(join(root, 'gatelocal.yml'))) process.exit(0);

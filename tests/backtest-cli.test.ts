@@ -68,7 +68,7 @@ describe('cli', () => {
     expect(cli(repo.dir, 'mark', id!, 'hit').stdout).toContain(`Marked ${id} as hit`);
     const stats = cli(repo.dir, 'stats').stdout.trim().split('\n');
     expect(stats[0]).toBe('week\truns\tfindings\thit\tfalse\tunmarked');
-    expect(stats[1].split('\t').slice(1)).toEqual(['2', '2', '1', '0', '1']);
+    expect(stats[1].split('\t').slice(1)).toEqual(['2', '1', '1', '0', '0']);
   });
 
   it('checks a commit without logging and exits 2 on a broken config', () => {

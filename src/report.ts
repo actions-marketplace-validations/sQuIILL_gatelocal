@@ -90,7 +90,7 @@ export function formatSummaries(rows: { repo: string; summary: RepoSummary }[]):
       '',
       `  ${basename(repo)}  ${f.at.slice(0, 10)}  ${loc}  [${f.rule}]  ${f.detail}`,
       `      ${f.message}  (${f.source})`,
-      `      gatelocal mark ${f.id} hit|false --repo ${repo}`,
+      `      gatelocal mark ${f.id} hit|false --repo ${/[^\w./-]/.test(repo) ? `'${repo.replace(/'/g, "'\\''")}'` : repo}`,
     );
   }
   return lines.join('\n');
