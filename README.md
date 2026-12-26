@@ -84,6 +84,7 @@ gatelocal weaken --base REF [--repo DIR] [--config FILE]
 gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
 gatelocal mark <id> hit|false [--repo DIR]
 gatelocal stats [--repo DIR]
+gatelocal setup [--agent claude,codex,cursor] [--mode shadow|rules]
 gatelocal report [DIR...] [--since DATE]
 gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
 ```
@@ -126,8 +127,12 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   changed regex or kind is listed for review. A weakening is accepted when the rule's `reason`
   changed in the same edit.
 - `mark` records whether a finding was a real problem (`hit`) or a false alarm (`false`).
-- `stats` prints runs, findings and verdicts per ISO week, then findings and verdicts per rule.
-  A problem that several runs logged counts once, also after its line moved.
+- `stats` prints runs, findings and verdicts per ISO week, then a row per rule with its level,
+  its share of false alarms and the next step the marks support. A rule is `ready for warn` or
+  `ready for enforce` after 10 marked findings with at most 10% false alarms, and `noisy` from
+  5 marked findings with 30% or more. A problem that several runs logged counts once, also after
+  its line moved.
+- `setup` adds the hook entries below to the agents' config files (see the next section).
 - `report` prints totals for one or more repositories (the current one by default) and lists
   every finding not marked yet, each with the `mark` command that marks it. It counts problems
   as `stats` does, and marking any id of a problem marks it.
@@ -205,9 +210,18 @@ agent makes it: the agent runs it before a tool call and passes the call on stdi
 | Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
 | Codex | `codex` | yes, a denied `apply_patch` (0.180.0 alpha) | per its documentation |
 
-Codex can write files with shell commands instead of `apply_patch`, and those writes are not
-checked before they happen (see below). With any other agent, use the pre-commit hook
+Codex can write files with shell commands instead of `apply_patch`; those are checked only after
+they happen (see below). With any other agent, use the pre-commit hook
 and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
+
+In a project with a local install, one command writes the entries below. It keeps what the
+files already hold, adds nothing twice, and leaves a file it cannot read alone:
+
+```bash
+npx gatelocal setup --agent claude,codex,cursor
+```
+
+The mode is `shadow` unless you pass `--mode rules`.
 
 ### Claude Code
 
@@ -218,11 +232,17 @@ and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|Bash",
+        "matcher": "Write|Edit|MultiEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "./node_modules/.bin/gatelocal hook --mode shadow", "timeout": 30, "onFailure": "block" }
+          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30, "onFailure": "block" }
         ]
       }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
     ]
   }
 }
@@ -253,7 +273,10 @@ a hook nobody approved.
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash|apply_patch", "hooks": [{ "type": "command", "command": "./node_modules/.bin/gatelocal hook --agent codex --mode shadow", "timeout": 30 }] }
+      { "matcher": "Bash|apply_patch", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --agent codex --mode shadow --shell-writes", "timeout": 30 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --agent codex --mode shadow --shell-writes", "timeout": 30 }] }
     ]
   }
 }
@@ -270,8 +293,12 @@ Claude Code hook above is checked in Cursor too, and needs no second hook for it
 - A shell call with `git add` or `git commit` (`-a` or paths) is checked with
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
   followed; variables, substitutions and scripts are not.
-- A file written by a shell command (`>`, `tee`, `sed -i`, a script) is not checked before it is
-  written, and some agents write files that way. The pre-commit hook and CI still check it.
+- A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
+  write. With `--shell-writes`, registered before and after shell calls, the working folder is
+  compared, and the line rules report what the command brought in. The command has already run, so
+  nothing is blocked: in `--mode rules` the agent is told to fix it. This works with Claude Code
+  and Codex, not Cursor. A command that commits what it wrote is left to the pre-commit hook and
+  CI, and a command that restores old lines (`git stash pop`) has them reported.
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,

@@ -26,12 +26,17 @@ import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
 import { checkRule, type Violation } from './rules/index.js';
 import { stagings } from './shell.js';
+import { newSince, rememberBefore } from './shellwrites.js';
 
 export type HookMode = 'shadow' | 'rules';
 
 export interface HookInput {
   cwd: string;
   hook_event_name?: string;
+  /** Sent by Cursor, which gets no check after the call. */
+  cursor?: boolean;
+  /** Identifies one call across its before and after events. */
+  tool_use_id?: string;
   tool_name: string;
   tool_input: Record<string, unknown>;
 }
@@ -42,6 +47,8 @@ export interface HookResult {
   deny: string | null;
   /** What to tell the agent about a call that runs, or null. */
   warn: string | null;
+  /** Set for an event after the call, which is answered differently. */
+  after?: 'PostToolUse' | 'PostToolUseFailure';
 }
 
 const LINE_KINDS: ReadonlyArray<Rule['kind']> = ['forbid-import', 'forbid-added-pattern', 'require-alongside'];
@@ -287,16 +294,26 @@ function reason(findings: Violation[]): string {
 }
 
 /** Checks one tool call, logs its findings, and decides whether it runs. */
-export function runHook(config: Config, input: HookInput, mode: HookMode, now = new Date()): HookResult {
+export function runHook(config: Config, input: HookInput, mode: HookMode, now = new Date(), shellWrites = false): HookResult {
   const silent = { findings: [], deny: null, warn: null };
-  if (input.hook_event_name !== undefined && input.hook_event_name !== 'PreToolUse') return silent;
-  const result = checkToolCall(config, input);
-  if (!result || result.findings.length === 0) return silent;
-  recordRun(logPath(callRoot(input) as string), result.ref, result.findings, now);
+  const event = input.hook_event_name ?? 'PreToolUse';
+  const after = event === 'PostToolUse' || event === 'PostToolUseFailure' ? event : undefined;
+  if (after === undefined && event !== 'PreToolUse') return silent;
+  const shell = shellWrites && !input.cursor && input.tool_name === 'Bash';
+  if (after !== undefined && !shell) return silent;
+  const root = callRoot(input);
+  if (root === null) return silent;
+  const id = input.tool_use_id ?? String(input.tool_input.command);
+  const result = after === undefined ? checkToolCall(config, input) : { ref: 'hook:shell', findings: newSince(config, root, id) };
   const said = (level: Violation['level']) => {
-    const list = result.findings.filter((v) => v.level === level);
+    const list = result?.findings.filter((v) => v.level === level) ?? [];
     return mode === 'rules' && list.length > 0 ? reason(list) : null;
   };
   const deny = said('enforce');
-  return { findings: result.findings, deny, warn: deny === null ? said('warn') : null };
+  // A command that will not run writes nothing, so there is nothing to remember it by.
+  if (shell && after === undefined && deny === null) rememberBefore(config, root, id);
+  if (!result || result.findings.length === 0) return silent;
+  recordRun(logPath(root), result.ref, result.findings, now);
+  const done = (text: string | null) => (text === null || after === undefined ? text : `The command already ran. Fix this before going on.\n${text}`);
+  return { findings: result.findings, deny: done(deny), warn: done(deny === null ? said('warn') : null), ...(after ? { after } : {}) };
 }

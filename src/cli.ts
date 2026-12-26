@@ -14,6 +14,9 @@
  *   gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
  *       Reads a coding agent's "before tool" event on stdin and checks the tool call. NAME is
  *       claude (default), codex or cursor.
+ *       With --shell-writes, also registered after shell calls, it reports what a command wrote.
+ *   gatelocal setup [--repo DIR] [--agent LIST] [--mode shadow|rules]
+ *       Adds the hook entries to each agent's config file in the repository.
  *   gatelocal mark <id> hit|false [--repo DIR]
  *   gatelocal stats [--repo DIR]
  *   gatelocal report [DIR...] [--since DATE]
@@ -31,11 +34,13 @@ import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
 import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
+import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
 import { callRoot, runHook, writesOnly, type HookMode } from './hook.js';
+import { setupHooks } from './setup.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
 const USAGE = `Usage:
@@ -45,7 +50,8 @@ const USAGE = `Usage:
   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
   gatelocal weaken --base REF [--repo DIR] [--config FILE]
-  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
+  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor] [--shell-writes]
+  gatelocal setup [--repo DIR] [--agent claude,codex,cursor] [--mode shadow|rules]
   gatelocal mark <id> hit|false [--repo DIR]
   gatelocal stats [--repo DIR]
   gatelocal report [DIR...] [--since DATE]
@@ -67,6 +73,7 @@ function main(argv: string[]): number {
       strict: { type: 'boolean', default: false },
       mode: { type: 'string', default: 'shadow' },
       agent: { type: 'string', default: 'claude' },
+      'shell-writes': { type: 'boolean', default: false },
       since: { type: 'string' },
       out: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
@@ -166,8 +173,24 @@ function main(argv: string[]): number {
         console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
         return allow(agent);
       }
-      const output = hookOutput(runHook(config, input, mode), agent);
+      const output = hookOutput(runHook(config, input, mode, new Date(), values['shell-writes']), agent);
       if (output) console.log(JSON.stringify(output));
+      return 0;
+    }
+    case 'setup': {
+      const mode = values.mode as HookMode;
+      if (mode !== 'shadow' && mode !== 'rules') return usage(`setup: --mode must be shadow or rules, not "${mode}"`);
+      const agents = values.agent.split(',').map((a) => a.trim()) as Agent[];
+      const unknown = agents.find((a) => !AGENTS.includes(a));
+      if (unknown !== undefined) return usage(`setup: --agent takes ${AGENTS.join(', ')} (comma separated), not "${unknown}"`);
+      const root = repoRoot(repo);
+      if (!existsSync(resolve(root, 'node_modules', '.bin', 'gatelocal'))) {
+        console.error('setup: the hooks run the copy in node_modules; run `npm install --save-dev gatelocal` here first');
+        return 2;
+      }
+      for (const line of setupHooks(root, agents, mode)) console.log(line);
+      if (agents.includes('codex')) console.log('Codex: trust the project and approve the hook with /hooks, or Codex skips it.');
+      if (!existsSync(resolve(root, 'gatelocal.yml'))) console.log('There is no gatelocal.yml yet: until there is, the hooks block the calls they check.');
       return 0;
     }
     case 'weaken': {
@@ -210,8 +233,16 @@ function main(argv: string[]): number {
       for (const w of weeks) console.log([w.week, w.runs, w.findings, w.hit, w.false, w.unmarked].join('\t'));
       const rules = ruleStats(events);
       if (rules.length > 0) {
-        console.log('\nrule\tfindings\thit\tfalse\tunmarked');
-        for (const r of rules) console.log([r.rule, r.findings, r.hit, r.false, r.unmarked].join('\t'));
+        // Without a rule file there are no levels to advise on; a broken one is still an error.
+        const levels = existsSync(configPath) ? new Map(loadCheckedConfig(configPath).rules.map((r) => [r.id, r.level])) : null;
+        console.log(`\nrule\tlevel\tfindings\thit\tfalse\tunmarked\tfalse %${levels ? '\tnext' : ''}`);
+        for (const r of rules) {
+          const level = levels?.get(r.rule) ?? null;
+          const share = falseShare(r);
+          const row = [r.rule, level ?? '-', r.findings, r.hit, r.false, r.unmarked, share === null ? '-' : Math.round(share * 100)];
+          if (levels) row.push(nextStep(r, level));
+          console.log(row.join('\t'));
+        }
       }
       return 0;
     }

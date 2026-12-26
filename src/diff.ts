@@ -3,6 +3,8 @@
  * Only read-only git commands are used.
  */
 import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /** Hash of git's empty tree; the base for a root commit. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -180,6 +182,38 @@ function buildChangeSet(
       return content;
     },
   };
+}
+
+/**
+ * Everything in the working folder that differs from commit `base`: tracked changes, staged or
+ * not, and untracked files that are not ignored.
+ */
+export function workingChanges(repo: string, base: string): ChangeSet {
+  const root = repoRoot(repo);
+  const tracked = buildChangeSet(root, 'working', [base], ':');
+  const read = (path: string): string | null => {
+    const full = join(root, path);
+    if (!existsSync(full) || !lstatSync(full).isFile()) return null;
+    return readFileSync(full, 'utf8');
+  };
+  const untracked: ChangedFile[] = [];
+  for (const path of git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0')) {
+    const content = path === '' ? null : read(path);
+    if (content === null || (content.includes('\0') && !TEXT_FILE.test(path))) continue;
+    const lines = content.split('\n');
+    if (content.endsWith('\n')) lines.pop();
+    untracked.push({ path, status: 'added', added: lines.map((text, i) => ({ line: i + 1, text: text.replace(/\r$/, '') })) });
+  }
+  return { ref: 'working', files: [...tracked.files, ...untracked], readFile: read };
+}
+
+/** The commit HEAD points at, or the empty tree before the first commit. */
+export function headOrEmpty(repo: string): string {
+  try {
+    return git(repo, ['rev-parse', '--verify', '-q', 'HEAD']).trim();
+  } catch {
+    return EMPTY_TREE;
+  }
 }
 
 /** Changes staged in the index of `repo`. */
