@@ -95,9 +95,9 @@ function canonical(path: string): string {
 }
 
 /** The file a Write/Edit/MultiEdit call targets and its content after the call. */
-function editedFile(tool: string, input: Record<string, unknown>, root: string): { path: string; before: string | null; after: string } | null {
+function editedFile(tool: string, input: Record<string, unknown>, root: string, cwd: string): { path: string; before: string | null; after: string } | null {
   const abs = str(input, 'file_path');
-  const rel = relative(canonical(root), canonical(isAbsolute(abs) ? abs : resolve(root, abs)));
+  const rel = relative(canonical(root), canonical(isAbsolute(abs) ? abs : resolve(cwd, abs)));
   if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
   const full = join(root, rel);
   const before = existsSync(full) ? readFileSync(full, 'utf8') : null;
@@ -111,7 +111,11 @@ function editedFile(tool: string, input: Record<string, unknown>, root: string):
     return { path, before, after: old.map((l) => `${l}\n`).join('') };
   }
   // Some agents create a file with an edit that replaces nothing.
-  if (before === null) return tool === 'Edit' && input.old_string === '' ? { path, before, after: str(input, 'new_string') } : null; // else the agent rejects it
+  if (before === null) {
+    const edits = (tool === 'Edit' ? [input] : input.edits) as Array<Record<string, unknown>> | undefined;
+    if (!Array.isArray(edits) || edits.some((e) => e.old_string !== '')) return null; // else the agent rejects it
+    return { path, before, after: edits.map((e) => str(e, 'new_string')).join('') };
+  }
   if (tool === 'Edit') {
     return { path, before, after: applyEdit(before, str(input, 'old_string'), str(input, 'new_string'), input.replace_all === true, path) };
   }
@@ -223,7 +227,7 @@ export function checkToolCall(config: Config, input: HookInput): { ref: string; 
   let changes: ChangeSet;
   let kinds: ReadonlyArray<Rule['kind']>;
   if (['Write', 'Edit', 'MultiEdit', 'Insert'].includes(input.tool_name)) {
-    const edited = editedFile(input.tool_name, input.tool_input, root);
+    const edited = editedFile(input.tool_name, input.tool_input, root, input.cwd);
     if (!edited) return null;
     changes = {
       ref,

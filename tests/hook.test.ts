@@ -237,6 +237,13 @@ describe('other agents', () => {
     expect(response.exit).toBe(agent === 'windsurf' || agent === 'generic' ? 2 : 0);
   });
 
+  it('checks a new file written as an edit of nothing, and a path relative to the folder of the call', () => {
+    const made = input('MultiEdit', { file_path: join(repo.dir, 'src/plugins/new.ts'), edits: [{ old_string: '', new_string: bad }] });
+    expect(runHook(config(), made, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/new.ts']);
+    const nested = { ...input('Write', { file_path: 'plugins/c.ts', content: bad }), cwd: join(repo.dir, 'src') };
+    expect(runHook(config(), nested, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/c.ts']);
+  });
+
   it('reads shell commands, inserted text and unknown tools', () => {
     expect(normaliseCall('run_commands', { commands: ['git add a', 'ls'] })).toEqual({ tool_name: 'Bash', tool_input: { command: 'git add a\nls' } });
     expect(normaliseCall('run_command', { CommandLine: 'ls' }).tool_input).toEqual({ command: 'ls' });
