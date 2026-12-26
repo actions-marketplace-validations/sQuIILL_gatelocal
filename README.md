@@ -206,9 +206,9 @@ agent makes it: the agent runs it before a tool call and passes the call on stdi
 
 | Agent | `--agent` | Tried in the agent | `warn` reaches the agent |
 | --- | --- | --- | --- |
-| Claude Code | `claude` (default) | yes, a denied `Write` | yes |
-| Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
-| Codex | `codex` | yes, a denied `apply_patch` (0.180.0 alpha) | per its documentation |
+| Claude Code | `claude` (default) | yes, a denied `Write` and a shell write reported | yes |
+| Cursor | `cursor` | yes, `cursor-agent` 2026.12.23: a denied write and `git add` | no |
+| Codex | `codex` | yes, 0.180.0 alpha: a denied `apply_patch` and a shell write reported | per its documentation |
 
 Codex can write files with shell commands instead of `apply_patch`; those are checked only after
 they happen (see below). With any other agent, use the pre-commit hook
