@@ -50,19 +50,33 @@ export interface Word {
 }
 
 /**
- * `{a,b}` of an unquoted word, as the shell writes it out. A word with more groups than a path
- * list has (pasted JSON, say) stays as it is: every group doubles the work.
+ * `{a,b}` of an unquoted word, as the shell writes it out. A word that would grow past a few
+ * hundred (pasted JSON, say) stays as it is: every further group multiplies the work.
  */
 function braces(text: string): string[] {
-  if (text.length > 1000 || (text.match(/\{/g)?.length ?? 0) > 6) return [text];
-  for (const m of text.matchAll(/\{([^{}]*)\}/g)) {
-    if (!m[1].includes(',') || text[m.index - 1] === '$') continue;
-    const head = text.slice(0, m.index);
-    const tail = text.slice(m.index + m[0].length);
-    const parts = m[1].split(',');
-    return parts.length > 20 ? [text] : parts.flatMap((part) => braces(head + part + tail)).slice(0, 100);
+  if (text.length > 4000 || !text.includes('{')) return [text];
+  const done: string[] = [];
+  const todo = [text];
+  // Each step turns one word into at least two, so the number of words bounds the work.
+  for (let word = todo.pop(); word !== undefined; word = todo.pop()) {
+    let group: RegExpExecArray | undefined;
+    for (const m of word.matchAll(/\{([^{}]*)\}/g)) {
+      if (m[1].includes(',') && word[m.index - 1] !== '$') {
+        group = m;
+        break;
+      }
+    }
+    if (!group) {
+      done.push(word);
+      continue;
+    }
+    const head = word.slice(0, group.index);
+    const tail = word.slice(group.index + group[0].length);
+    const parts = group[1].split(',');
+    if (done.length + todo.length + parts.length > 200) return [text];
+    for (let i = parts.length - 1; i >= 0; i--) todo.push(head + parts[i] + tail);
   }
-  return [text];
+  return done;
 }
 
 /** The commands of a command line, each as its words with quotes removed. */

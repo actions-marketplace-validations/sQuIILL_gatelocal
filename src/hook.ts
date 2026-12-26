@@ -19,7 +19,7 @@
  * the call. Only reads files and runs read-only git commands, like the rest of the CLI.
  */
 import { shorten } from './rules/types.js';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import picomatch from 'picomatch';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -279,7 +279,7 @@ function expandGlob(pattern: string, dir: string): string[] {
     });
     if (found.length > 2000) return [pattern];
   }
-  const real = found.filter((f) => existsSync(resolve(dir, f)));
+  const real = found.filter((f) => lstatSync(resolve(dir, f), { throwIfNoEntry: false })); // a dangling link too
   return real.length > 0 ? real : [pattern];
 }
 

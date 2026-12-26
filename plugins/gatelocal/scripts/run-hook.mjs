@@ -11,7 +11,7 @@
 //
 // Uses only Node.js built-ins; reads files and runs `git rev-parse`, `git ls-files` and `node`.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,7 +68,9 @@ const own =
   repository(project) === root &&
   // Committed under any spelling (a case-insensitive disk), or `node_modules` linked elsewhere.
   git(root, ['ls-files', '--', ':(icase)node_modules']).stdout === '' &&
-  lstatSync(join(root, 'node_modules'), { throwIfNoEntry: false })?.isDirectory() === true;
+  // The folder must be spelled exactly so: a disk may open `node_moduleſ` under this name.
+  readdirSync(root).includes('node_modules') &&
+  lstatSync(join(root, 'node_modules')).isDirectory();
 const candidates = [
   ...(own ? [join(root, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs')] : []),
   join(pluginRoot, 'node_modules', 'gatelocal', 'bin', 'gatelocal.mjs'),

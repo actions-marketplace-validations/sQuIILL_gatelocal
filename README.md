@@ -560,7 +560,8 @@ On our machine, checking one commit of drawio-mcp-server (5 files, 282 added lin
 - A clean result means no written rule was broken, not that the change is correct.
 - A staged `check` reads `gatelocal.yml` from disk, so an unstaged change to it already counts.
   Finishing a conflicted merge reports the other branch's lines as added.
-- UTF-16 files are named as not checked.
+- UTF-16 content is not checked. Source files, common text formats and `-diff` files in it are
+  named as not checked; other files are not read.
 - `forbid-import` resolves relative imports only; `tsconfig` path aliases are not followed, also
   not by `transitive`.
 - Only use rule files you trust. A rule file is code: a hostile regex can make a check hang.

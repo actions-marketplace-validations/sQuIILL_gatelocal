@@ -3,8 +3,8 @@
  * Only read-only git commands are used.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
-import { join, posix, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
 /** The id of the empty tree, which depends on the repository's hash function. */
 function emptyTree(repo: string): string {
@@ -184,6 +184,9 @@ export function looksUtf16(content: string): boolean {
 
 const MEDIA_FILE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|mp[34]|mov|avi|wav|ogg|webm|woff2?|ttf|otf|eot|db|sqlite|bin|exe|dll|so|dylib|wasm|class|jar)$/i;
 
+/** Text that tools often write as UTF-16: read only to say it was not checked. */
+const OFTEN_UTF16 = /\.(?:strings|ps1|psm1|reg|xml|plist|ini|cfg|conf|csv|tsv|properties|bat|cmd|log)$/i;
+
 /** Which of `paths` have their diff switched off by an attribute (`-diff` or `binary`). */
 function withoutDiff(repo: string, paths: string[]): Set<string> {
   const marked = new Set<string>();
@@ -231,11 +234,13 @@ function buildChangeSet(
     if (field.startsWith('-\t-\t')) binary.add(field.slice(4) || fields[i + 2]);
   });
   const candidates = names.filter((f) => f.status !== 'deleted' && binary.has(f.path));
-  const marked = withoutDiff(repo, candidates.map((f) => f.path).filter((p) => !TEXT_FILE.test(p) && !MEDIA_FILE.test(p)));
+  // The paths are relative to the root, also when `--repo` is a folder inside it.
+  const top = candidates.length > 0 ? repoRoot(repo) : repo;
+  const marked = withoutDiff(top, candidates.map((f) => f.path).filter((p) => !TEXT_FILE.test(p) && !MEDIA_FILE.test(p)));
   const unread: string[] = [];
   for (const f of candidates) {
     // Only source files and files a `-diff` attribute hides: a binary asset is not worth reading.
-    if (!TEXT_FILE.test(f.path) && !marked.has(f.path)) continue;
+    if (!TEXT_FILE.test(f.path) && !OFTEN_UTF16.test(f.path) && !marked.has(f.path)) continue;
     let content: string | null;
     try {
       content = readFile(f.path);
@@ -250,8 +255,9 @@ function buildChangeSet(
       continue;
     }
     if (content.includes('\0') && !TEXT_FILE.test(f.path)) continue;
+    if (OFTEN_UTF16.test(f.path) && !TEXT_FILE.test(f.path) && !marked.has(f.path)) continue;
     const paths = f.oldPath === undefined ? [f.path] : [f.oldPath, f.path];
-    const lines = parseAddedLines(git(repo, ['--literal-pathspecs', 'diff', ...common, ...stable, '--text', '-U0', ...diffArgs, '--', ...paths]));
+    const lines = parseAddedLines(git(top, ['--literal-pathspecs', 'diff', ...common, ...stable, '--text', '-U0', ...diffArgs, '--', ...paths]));
     added.set(f.path, lines.get(f.path) ?? []);
   }
   reportUnread(unread);
@@ -369,10 +375,11 @@ export function showFile(repo: string, ref: string, path: string, followed = 0):
   const link = followed < 5 && git(repo, ['ls-tree', '--full-tree', ref, '--', path]).startsWith('120000 ');
   if (link) {
     const to = git(repo, ['cat-file', 'blob', spec]);
-    const target = posix.normalize(posix.join(posix.dirname(path), to));
-    if (!posix.isAbsolute(to) && target !== '..' && !target.startsWith('../')) return showFile(repo, ref, target, followed + 1);
-    // Outside the repository there is no history: both sides read the file as it is now.
+    // An absolute target may lie inside the repository too.
     const full = resolve(repo, posix.dirname(path), to);
+    const inside = relative(realpathSync(repo), existsSync(full) ? realpathSync(full) : full).split(sep).join('/');
+    if (inside !== '..' && !inside.startsWith('../') && !isAbsolute(inside)) return showFile(repo, ref, inside, followed + 1);
+    // Outside the repository there is no history: both sides read the file as it is now.
     return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
   }
   try {

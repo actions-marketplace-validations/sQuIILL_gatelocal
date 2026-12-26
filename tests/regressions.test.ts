@@ -4,7 +4,7 @@ import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpa
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
-import { commitChanges, looksUtf16, stagedChanges, workingChanges } from '../src/diff.js';
+import { commitChanges, looksUtf16, showFile, stagedChanges, workingChanges } from '../src/diff.js';
 import { callRoots, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
 import { logPath, ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
 import { runRules } from '../src/rules/index.js';
@@ -478,5 +478,29 @@ describe('what a check of the audit fixes found', () => {
     repo.git('add', 'model.dat');
     const config = parseConfig(`version: 1\nrules:\n  - { id: log, kind: forbid-added-pattern, files: ['**'], pattern: 'console', message: m, source: 'A.md:1' }\n`);
     expect(runRules(config, stagedChanges(repo.dir)).map((v) => v.path)).toEqual(['main.tf']);
+  });
+});
+
+describe('second check of the audit fixes', () => {
+  it('bounds brace expansion and still expands a long list', () => {
+    const object = `{${Array.from({ length: 20 }, (_, i) => `"k${i}":1`).join(',')}}`;
+    const started = Date.now();
+    stagings(`git add [${Array.from({ length: 6 }, () => object).join(',')}]`);
+    expect(Date.now() - started).toBeLessThan(1000);
+    const names = Array.from({ length: 25 }, (_, i) => `f${i}`).join(',');
+    expect(stagings(`git add many/{${names},prod.env}`)[0].paths).toContain('many/prod.env');
+  });
+
+  it('keeps a dangling link in a glob, -diff files from a subfolder and drift through an absolute link', () => {
+    repo.write('dang/a.ts', '1\n').write('gen/a.ts', 'console\n').write('.gitattributes', 'gen/*.ts -diff\n').write('sub/x', '1\n');
+    symlinkSync('/nowhere', join(repo.dir, 'dang/prod.env'));
+    expect(stagedByCommand('git add dang/*', repo.dir, repo.dir)?.map((f) => f.path)).toContain('dang/prod.env');
+    repo.git('add', '-A');
+    expect(stagedChanges(join(repo.dir, 'sub')).files.find((f) => f.path === 'gen/a.ts')?.added).toHaveLength(1);
+    repo.write('docs/R.md', 'one\n');
+    symlinkSync(join(repo.dir, 'docs/R.md'), join(repo.dir, 'A.md'));
+    repo.commit('one');
+    repo.write('docs/R.md', 'two\n').commit('two');
+    expect(showFile(repo.dir, 'HEAD~1', 'A.md')).toBe('one\n');
   });
 });
