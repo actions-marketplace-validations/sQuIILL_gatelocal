@@ -11,9 +11,9 @@
  *   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
  *   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
  *   gatelocal weaken --base REF [--repo DIR] [--config FILE]
- *   gatelocal hook [--config FILE] [--mode shadow|rules] [--agent NAME]
+ *   gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
  *       Reads a coding agent's "before tool" event on stdin and checks the tool call. NAME is
- *       claude (default), codex, cursor, copilot, gemini, antigravity, windsurf, cline or generic.
+ *       claude (default), codex or cursor.
  *   gatelocal mark <id> hit|false [--repo DIR]
  *   gatelocal stats [--repo DIR]
  *   gatelocal report [DIR...] [--since DATE]
@@ -34,7 +34,7 @@ import { logPath, readLog, recordMark, recordRun, summarize, weeklyStats, type V
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
-import { AGENTS, hookFailure, hookResponse, parseHookInput, type Agent, type HookResponse } from './agents.js';
+import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
 import { runHook, type HookMode } from './hook.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
@@ -45,7 +45,7 @@ const USAGE = `Usage:
   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
   gatelocal weaken --base REF [--repo DIR] [--config FILE]
-  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent NAME]
+  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
   gatelocal mark <id> hit|false [--repo DIR]
   gatelocal stats [--repo DIR]
   gatelocal report [DIR...] [--since DATE]
@@ -147,14 +147,12 @@ function main(argv: string[]): number {
       if (mode !== 'shadow' && mode !== 'rules') return usage(`hook: --mode must be shadow or rules, not "${mode}"`);
       const agent = values.agent as Agent;
       if (!AGENTS.includes(agent)) return usage(`hook: --agent must be one of ${AGENTS.join(', ')}, not "${agent}"`);
-      try {
-        const input = parseHookInput(readFileSync(0, 'utf8'), agent);
-        // The rule file defaults to gatelocal.yml at the root of the repository the agent works in.
-        const hookConfig = values.config ? configPath : resolve(repoRoot(input.cwd), 'gatelocal.yml');
-        return respond(hookResponse(runHook(loadCheckedConfig(hookConfig), input, mode), agent));
-      } catch (error) {
-        return respond(hookFailure(error instanceof Error ? error.message : String(error), agent));
-      }
+      const input = parseHookInput(readFileSync(0, 'utf8'), agent);
+      // The rule file defaults to gatelocal.yml at the root of the repository the agent works in.
+      const hookConfig = values.config ? configPath : resolve(repoRoot(input.cwd), 'gatelocal.yml');
+      const output = hookOutput(runHook(loadCheckedConfig(hookConfig), input, mode), agent);
+      if (output) console.log(JSON.stringify(output));
+      return 0;
     }
     case 'weaken': {
       if (!values.base) return usage('weaken needs --base REF (the commit to compare the rule file with)');
@@ -226,12 +224,6 @@ function main(argv: string[]): number {
       console.error(`Unknown command "${command}"\n${USAGE}`);
       return 2;
   }
-}
-
-function respond(response: HookResponse): number {
-  if (response.stdout) console.log(JSON.stringify(response.stdout));
-  if (response.stderr) console.error(response.stderr);
-  return response.exit;
 }
 
 function usage(problem: string): number {

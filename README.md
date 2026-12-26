@@ -81,7 +81,7 @@ gatelocal test [--config FILE]
 gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
 gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
 gatelocal weaken --base REF [--repo DIR] [--config FILE]
-gatelocal hook [--config FILE] [--mode shadow|rules] [--agent NAME]
+gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
 gatelocal mark <id> hit|false [--repo DIR]
 gatelocal stats [--repo DIR]
 gatelocal report [DIR...] [--since DATE]
@@ -203,21 +203,10 @@ agent makes it: the agent runs it before a tool call and passes the call on stdi
 | Claude Code | `claude` (default) | yes, a denied `Write` | yes |
 | Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
 | Codex | `codex` | no | yes |
-| GitHub Copilot CLI and cloud agent | `copilot` | no | per its changelog |
-| Gemini CLI | `gemini` | no | no, shown to you |
-| Google Antigravity | `antigravity` | no | no |
-| Windsurf (Cascade) | `windsurf` | no | no |
-| Cline | `cline` | no | yes |
-| Factory Droid, Augment, Qwen Code, Junie, Grok Build, Devin, Goose, Kiro | `generic` | no | no |
 
-"No" in the third column means the adapter was written from that agent's documentation or source
-and tested with sample events, not inside the agent. Start with `--mode shadow` and check that
-`gatelocal report` shows its calls.
-
-These have no hook that runs a command before a change, so use the pre-commit hook and CI:
-Perplexity, Aider, Zed, Continue, Roo Code, Warp (interactive sessions), OpenCode, Kilo Code and
-Amp (their hooks are JavaScript plugins). Aider skips pre-commit hooks unless it runs with
-`--git-commit-verify`.
+"No" in the third column means the adapter was written from Codex's documentation and source
+and tested with sample events, not inside Codex. With any other agent, use the pre-commit hook
+and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
 
 ### Claude Code
 
@@ -269,77 +258,8 @@ a hook nobody approved.
 }
 ```
 
-### GitHub Copilot
-
-`.github/hooks/gatelocal.json` (the cloud agent reads it from the default branch):
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "preToolUse": [
-      { "type": "command", "bash": "./node_modules/.bin/gatelocal hook --agent copilot --mode shadow", "timeoutSec": 30 }
-    ]
-  }
-}
-```
-
-### Gemini CLI
-
-`.gemini/settings.json`:
-
-```json
-{
-  "hooks": {
-    "BeforeTool": [
-      { "matcher": "write_file|replace|run_shell_command", "hooks": [{ "type": "command", "command": "./node_modules/.bin/gatelocal hook --agent gemini --mode shadow", "timeout": 30000 }] }
-    ]
-  }
-}
-```
-
-### Antigravity
-
-`.agents/hooks.json`. Antigravity lets a call run when a hook crashes or is missing.
-
-```json
-{
-  "gatelocal": {
-    "PreToolUse": [
-      { "matcher": "write_file|edit_file|run_command", "hooks": [{ "type": "command", "command": "./node_modules/.bin/gatelocal hook --agent antigravity --mode shadow", "timeout": 30 }] }
-    ]
-  }
-}
-```
-
-### Windsurf
-
-`.windsurf/hooks.json`:
-
-```json
-{
-  "hooks": {
-    "pre_write_code": [{ "command": "./node_modules/.bin/gatelocal hook --agent windsurf --mode shadow" }],
-    "pre_run_command": [{ "command": "./node_modules/.bin/gatelocal hook --agent windsurf --mode shadow" }]
-  }
-}
-```
-
-### Cline
-
-An executable file `.clinerules/hooks/PreToolUse`. A denial in Cline stops the whole run, and
-Cline lets a call run when the hook is missing or times out.
-
-```sh
-#!/bin/sh
-exec ./node_modules/.bin/gatelocal hook --agent cline --mode shadow
-```
-
-### Other agents
-
-With `--agent generic`, the hook reads a Claude-like event (`tool_name`, `tool_input`) and
-refuses with exit code 2 and the reason on stderr. Put the command where the agent keeps its
-"before tool" hooks. Junie ignores hooks in the project's own config unless you allow them.
+Cursor also runs the hooks registered in `.claude/settings.json`, so a project that has the
+Claude Code hook above is checked in Cursor too, and needs no second hook for it.
 
 ### What the hook checks
 
@@ -351,10 +271,10 @@ refuses with exit code 2 and the reason on stderr. Put the command where the age
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,
-  `warn` lets it run and tells the agent where the table above says it can, `shadow` only logs.
-- A broken rule file, unreadable input or a file tool with arguments it cannot read refuses the
-  call: exit code 2, or an explicit denial for Antigravity and Cline. Each call starts Node.js and
-  `tsx`, about 0.5 s on an M-series Mac.
+  `warn` lets it run and adds the reason to the agent's context (not in Cursor), `shadow` only logs.
+- A broken rule file or unreadable input exits with 2, which all three treat as a block.
+  `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
+  for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
 - The rule file defaults to `gatelocal.yml` at the root of the repository the agent works in.
 
 ## In CI
@@ -514,7 +434,7 @@ optional `npm run eval:packs` script clones public repositories from GitHub.
 ### Which coding agents does it work with?
 
 All of them, because it checks git commits, not the agent. It does not matter whether a change
-came from Claude Code, Codex, Cursor, Copilot or a person. Many of them can
+came from Claude Code, Codex, Cursor, Copilot or a person. Claude Code, Codex and Cursor can
 also check a change before it is made, see [As an agent hook](#as-an-agent-hook).
 
 ### How is it different from ESLint or another linter?

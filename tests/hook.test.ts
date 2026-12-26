@@ -1,14 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { hookFailure, hookResponse, normaliseCall, parseHookInput, type Agent } from '../src/agents.js';
+import { hookOutput, parseHookInput } from '../src/agents.js';
 import { parseConfig } from '../src/config.js';
 import { applyChunks, parsePatch } from '../src/patch.js';
 import { addedBetween, runHook, stagedByCommand, type HookInput } from '../src/hook.js';
 import { logPath, readLog } from '../src/log.js';
 import { TempRepo } from './helpers.js';
-
-const out = (result: ReturnType<typeof runHook>, agent: Agent) => hookResponse(result, agent).stdout;
 
 const RULES = `version: 1
 rules:
@@ -70,7 +68,7 @@ describe('addedBetween', () => {
 describe('hook', () => {
   it('shadow mode logs a finding of an Edit and prints nothing', () => {
     const result = runHook(config(), input('Edit', { file_path: join(repo.dir, 'src/plugins/a.ts'), old_string: 'export const a = 1;', new_string: "import { b } from './b.js';\nexport const a = b;" }), 'shadow');
-    expect(out(result, 'claude')).toBeNull();
+    expect(hookOutput(result, 'claude')).toBeNull();
     expect(result.findings).toEqual([expect.objectContaining({ rule: 'plugins-isolated', line: 1, detail: 'imports ./b.js → src/plugins/b.ts' })]);
     const logged = readLog(logPath(repo.dir)).filter((e) => e.type === 'finding');
     expect(logged).toEqual([expect.objectContaining({ ref: 'hook:Edit', rule: 'plugins-isolated' })]);
@@ -78,7 +76,7 @@ describe('hook', () => {
 
   it('rules mode denies on an enforce finding and adds context on a warn finding', () => {
     const deny = runHook(config(), input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), 'rules');
-    expect(out(deny, 'claude')).toEqual({
+    expect(hookOutput(deny, 'claude')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
@@ -86,7 +84,7 @@ describe('hook', () => {
       },
     });
     const warn = runHook(config(), input('Write', { file_path: join(repo.dir, 'ui/a.tsx'), content: '<a className="bg-red-500" />\n' }), 'rules');
-    expect(out(warn, 'claude')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('[no-red]') } });
+    expect(hookOutput(warn, 'claude')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('[no-red]') } });
   });
 
   it('does not run file-level rules on edits', () => {
@@ -107,13 +105,13 @@ describe('hook', () => {
     expect(viaHook.findings.map((v) => v.detail)).toEqual(['modified var/x.db']);
     const result = runHook(config(), input('Bash', { command: 'git add .' }), 'rules');
     expect(result.findings.map((v) => v.detail).sort()).toEqual(['added var/new.db', 'modified var/x.db']);
-    expect(out(result, 'claude')).toEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
+    expect(hookOutput(result, 'claude')).toEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
   });
 
   it('ignores other tools, other events and files outside the repository', () => {
-    expect(out(runHook(config(), input('Read', { file_path: join(repo.dir, 'src/plugins/a.ts') }), 'rules'), 'claude')).toBeNull();
-    expect(out(runHook(config(), { ...input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), hook_event_name: 'PostToolUse' }, 'rules'), 'claude')).toBeNull();
-    expect(out(runHook(config(), input('Write', { file_path: '/tmp/elsewhere/src/plugins/c.ts', content: "import { b } from './b.js';\n" }), 'rules'), 'claude')).toBeNull();
+    expect(hookOutput(runHook(config(), input('Read', { file_path: join(repo.dir, 'src/plugins/a.ts') }), 'rules'), 'claude')).toBeNull();
+    expect(hookOutput(runHook(config(), { ...input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), hook_event_name: 'PostToolUse' }, 'rules'), 'claude')).toBeNull();
+    expect(hookOutput(runHook(config(), input('Write', { file_path: '/tmp/elsewhere/src/plugins/c.ts', content: "import { b } from './b.js';\n" }), 'rules'), 'claude')).toBeNull();
   });
 });
 
@@ -186,12 +184,12 @@ describe('Cursor', () => {
 
   it('checks a Write and answers in the form Cursor reads', () => {
     const write = event({ tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/plugins/a.ts'), content: "import { b } from './b.js';\n" } });
-    expect(out(run(write), 'cursor')).toEqual({
+    expect(hookOutput(run(write), 'cursor')).toEqual({
       permission: 'deny',
       user_message: expect.stringContaining('[plugins-isolated]'),
       agent_message: expect.stringContaining('[plugins-isolated]'),
     });
-    expect(out(run(event({ tool_name: 'Read', tool_input: { file_path: 'x' } })), 'cursor')).toEqual({ permission: 'allow' });
+    expect(hookOutput(run(event({ tool_name: 'Read', tool_input: { file_path: 'x' } })), 'cursor')).toEqual({ permission: 'allow' });
   });
 
   it('checks a shell command sent with an empty cwd, from either event', () => {
@@ -199,6 +197,11 @@ describe('Cursor', () => {
     const shell = event({ tool_name: 'Shell', tool_input: { command: 'git add var/y.db', cwd: '' } });
     const before = event({ hook_event_name: 'beforeShellExecution', command: 'git add var/y.db', cwd: '' });
     for (const text of [shell, before]) expect(run(text).findings.map((v) => v.rule)).toEqual(['no-db']);
+  });
+
+  it('reads its own event when it runs a Claude Code hook', () => {
+    const write = event({ cursor_version: '2026.12.23', tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/plugins/a.ts'), content: 'export const a = 2;\n' } });
+    expect(parseHookInput(write)).toEqual(parseHookInput(write, 'cursor'));
   });
 
   it('throws on an event it does not handle', () => {
@@ -215,47 +218,13 @@ describe('Cursor', () => {
   });
 });
 
-describe('other agents', () => {
+describe('new files and relative paths', () => {
   const bad = "import { b } from './b.js';\n";
-  const file = () => join(repo.dir, 'src/plugins/c.ts');
-  const events: Array<[Agent, () => object]> = [
-    ['copilot', () => ({ cwd: repo.dir, toolName: 'create', toolArgs: JSON.stringify({ path: file(), file_text: bad }) })],
-    ['copilot', () => ({ cwd: repo.dir, toolName: 'apply_patch', toolArgs: patch('*** Add File: src/plugins/c.ts', `+${bad.trim()}`) })],
-    ['gemini', () => ({ cwd: repo.dir, hook_event_name: 'BeforeTool', tool_name: 'replace', tool_input: { file_path: file(), old_string: '', new_string: bad } })],
-    ['antigravity', () => ({ workspacePaths: [repo.dir], cwd: '', toolCall: { name: 'write_file', args: { Path: file(), Content: bad } } })],
-    ['windsurf', () => ({ agent_action_name: 'pre_write_code', tool_info: { file_path: join(repo.dir, 'src/plugins/a.ts'), edits: [{ old_string: 'export const a = 1;', new_string: bad }] } })],
-    ['cline', () => ({ workspaceRoots: [repo.dir], tool_call: { name: 'editor', input: { path: file(), new_text: bad } } })],
-    ['generic', () => ({ working_dir: repo.dir, tool_name: 'write', tool_input: { path: file(), content: bad } })],
-    ['claude', () => ({ cwd: repo.dir, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { path: file(), file_text: bad } })],
-  ];
-
-  it.each(events)('%s: a forbidden import is refused in the form it reads', (agent, event) => {
-    const result = runHook(config(), parseHookInput(JSON.stringify(event()), agent, repo.dir), 'rules');
-    expect(result.findings.map((v) => v.rule)).toEqual(['plugins-isolated']);
-    const response = hookResponse(result, agent);
-    expect(JSON.stringify([response.stdout, response.stderr])).toContain('[plugins-isolated]');
-    expect(response.exit).toBe(agent === 'windsurf' || agent === 'generic' ? 2 : 0);
-  });
 
   it('checks a new file written as an edit of nothing, and a path relative to the folder of the call', () => {
     const made = input('MultiEdit', { file_path: join(repo.dir, 'src/plugins/new.ts'), edits: [{ old_string: '', new_string: bad }] });
     expect(runHook(config(), made, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/new.ts']);
     const nested = { ...input('Write', { file_path: 'plugins/c.ts', content: bad }), cwd: join(repo.dir, 'src') };
     expect(runHook(config(), nested, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/c.ts']);
-  });
-
-  it('reads shell commands, inserted text and unknown tools', () => {
-    expect(normaliseCall('run_commands', { commands: ['git add a', 'ls'] })).toEqual({ tool_name: 'Bash', tool_input: { command: 'git add a\nls' } });
-    expect(normaliseCall('run_command', { CommandLine: 'ls' }).tool_input).toEqual({ command: 'ls' });
-    const insert = input('Insert', { file_path: join(repo.dir, 'src/plugins/a.ts'), insert_line: 1, new_string: bad });
-    expect(runHook(config(), insert, 'rules').findings.map((v) => v.line)).toEqual([2]);
-    expect(normaliseCall('view', { path: 'a' }).tool_name).toBe('view');
-    expect(() => normaliseCall('edit', { path: 'a' })).toThrow('new_string');
-  });
-
-  it('refuses a call it cannot check, also where an error exit would let it run', () => {
-    expect(hookFailure('boom', 'antigravity')).toMatchObject({ exit: 0, stdout: { decision: 'deny' } });
-    expect(hookFailure('boom', 'cline')).toMatchObject({ exit: 0, stdout: { cancel: true } });
-    expect(hookFailure('boom', 'gemini')).toMatchObject({ exit: 2, stderr: expect.stringContaining('boom') });
   });
 });

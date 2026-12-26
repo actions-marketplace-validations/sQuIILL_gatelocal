@@ -103,14 +103,7 @@ function editedFile(tool: string, input: Record<string, unknown>, root: string, 
   const before = existsSync(full) ? readFileSync(full, 'utf8') : null;
   const path = rel.split('\\').join('/');
   if (tool === 'Write') return { path, before, after: str(input, 'content') };
-  if (tool === 'Insert') {
-    const added = str(input, 'new_string');
-    const old = lines(before ?? '');
-    const at = typeof input.insert_line === 'number' ? Math.max(0, Math.min(old.length, input.insert_line)) : old.length;
-    old.splice(at, 0, ...lines(added));
-    return { path, before, after: old.map((l) => `${l}\n`).join('') };
-  }
-  // Some agents create a file with an edit that replaces nothing.
+  // An edit that replaces nothing creates the file.
   if (before === null) {
     const edits = (tool === 'Edit' ? [input] : input.edits) as Array<Record<string, unknown>> | undefined;
     if (!Array.isArray(edits) || edits.some((e) => e.old_string !== '')) return null; // else the agent rejects it
@@ -226,7 +219,7 @@ export function checkToolCall(config: Config, input: HookInput): { ref: string; 
   const ref = `hook:${input.tool_name}`;
   let changes: ChangeSet;
   let kinds: ReadonlyArray<Rule['kind']>;
-  if (['Write', 'Edit', 'MultiEdit', 'Insert'].includes(input.tool_name)) {
+  if (input.tool_name === 'Write' || input.tool_name === 'Edit' || input.tool_name === 'MultiEdit') {
     const edited = editedFile(input.tool_name, input.tool_input, root, input.cwd);
     if (!edited) return null;
     changes = {
