@@ -245,3 +245,8 @@ export function treeChanges(repo: string, ref: string, include: (path: string) =
     readFile: read,
   };
 }
+
+/** Repo-relative paths of tracked files and of untracked files git does not ignore. */
+export function listFiles(repo: string): string[] {
+  return git(repo, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter((p) => p !== '');
+}

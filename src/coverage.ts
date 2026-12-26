@@ -1,5 +1,6 @@
 /**
- * Coverage of the documents a rule file cites: which instructions in them are checked by a rule,
+ * Coverage of the documents a rule file cites, and of the agent rule files it does not cite yet
+ * (see ruledocs.ts): which instructions in them are checked by a rule,
  * which a person marked as prose (`prose:` in the rule file), and which nobody decided on yet.
  * Also reports citations that point at nothing, paths and npm scripts the documents name that do
  * not exist, and, against a base commit, rules whose cited text changed (the document was edited
@@ -15,9 +16,10 @@
  * Coverage is judged per sentence, so a rule citing one sentence of a paragraph does not cover
  * the paragraph's other instructions.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { ConfigError, parseCitations, parseConfig, type Citation, type Config } from './config.js';
+import { ruleDocs } from './ruledocs.js';
 
 const WORDS = [
   'never', 'always', 'must', 'required', 'only', 'every', 'do not', "don['’]t",
@@ -69,6 +71,8 @@ export interface CoverageEnv {
   exists(path: string): boolean;
   /** Whether git ignores a repo-relative path (generated or local files). */
   isIgnored(path: string): boolean;
+  /** Repo-relative paths of the files in the repository, for finding rule files nothing cites. */
+  files: string[];
   /** Script names in the root package.json, or null when there is none. */
   scripts: Set<string> | null;
 }
@@ -78,8 +82,16 @@ interface Part {
   text: string;
 }
 
-function splitParts(text: string): Part[][] {
+/** Lines with a leading YAML frontmatter block (Cursor, Copilot and Claude rule files) blanked. */
+function bodyLines(text: string): string[] {
   const lines = text.split('\n');
+  if (lines[0]?.trim() !== '---') return lines;
+  const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---');
+  return end === -1 ? lines : lines.map((line, i) => (i <= end ? '' : line));
+}
+
+function splitParts(text: string): Part[][] {
+  const lines = bodyLines(text);
   const blocks: Part[][] = [];
   let current: Part[] | null = null;
   let inFence = false;
@@ -177,6 +189,9 @@ function citedText(lines: string[], c: Citation): string {
 /** Characters that make a backticked token a pattern or placeholder rather than a path. */
 const NOT_A_PATH = /[\s*?<>{}|$()[\]=,;'"]/;
 
+/** Extensions a document may leave off when it names a source file (`research/session2` for `research/session2.mjs`). */
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.py', '.sh'];
+
 /**
  * Paths and npm scripts a document names that do not exist. A path is a backticked token with a
  * `/` in it, outside fenced code, that is not a URL or a pattern; it may be relative to the
@@ -200,12 +215,19 @@ export function staleReferences(doc: string, text: string, env: CoverageEnv): st
       if (path === '' || path.startsWith('/') || path.startsWith('~') || path.startsWith('@')) continue;
       const candidates = docDir === '' ? [path] : [path, `${docDir}/${path}`];
       if (candidates.some((c) => env.exists(c) || env.isIgnored(c))) continue;
+      if (!/\.[\w-]+$/.test(path) && candidates.some((c) => SOURCE_EXTENSIONS.some((ext) => env.exists(c + ext)))) continue;
       out.push(`${where}: \`${token}\` does not exist`);
     }
     if (env.scripts) {
-      for (const m of line.matchAll(/\bnpm (?:run(?:-script)? ([\w:.@/-]+)|(test)\b)/g)) {
-        const name = (m[1] ?? m[2]).replace(/[.,:]$/, '');
-        if (!env.scripts.has(name)) out.push(`${where}: npm script "${name}" is not in package.json`);
+      for (const m of line.matchAll(/\bnpm (?:run(?:-script)? ([\w:.@/-]+)(<)?|(test)\b)/g)) {
+        const scripts = env.scripts;
+        if (m[2]) {
+          // `npm run pages:read:<lens>`: a family of scripts; at least one must exist.
+          if (![...scripts].some((s) => s.startsWith(m[1]))) out.push(`${where}: no npm script starts with "${m[1]}"`);
+          continue;
+        }
+        const name = (m[1] ?? m[3]).replace(/[.,:]$/, '');
+        if (!scripts.has(name)) out.push(`${where}: npm script "${name}" is not in package.json`);
       }
     }
   });
@@ -225,7 +247,18 @@ export function coverage(
   const notes: string[] = [];
   const stale: string[] = [];
   const cited = ruleCitations(config, problems);
-  const docNames = [...new Set([...cited.map((c) => c.citation.doc), ...config.prose.map((p) => p.doc)])].sort();
+  const named = new Set([...cited.map((c) => c.citation.doc), ...config.prose.map((p) => p.doc)]);
+  // Rule files nothing cites, unless their text is the same as a file already listed (a symlink
+  // or a copy under another agent's name).
+  const seen = new Set([...named].map((doc) => env.readDoc(doc)));
+  const found = ruleDocs(env.files).filter((doc) => {
+    if (named.has(doc)) return false;
+    const text = env.readDoc(doc);
+    if (text === null || seen.has(text) || !splitSentences(text).some((s) => DIRECTIVE.test(s.text))) return false;
+    seen.add(text);
+    return true;
+  });
+  const docNames = [...named, ...found].sort();
   const docs: DocCoverage[] = [];
   for (const doc of docNames) {
     const text = env.readDoc(doc);
@@ -304,20 +337,24 @@ function drift(
 }
 
 /** Reads documents, existence and package.json scripts from a folder on disk. */
-export function diskEnv(dir: string, isIgnored: (path: string) => boolean): CoverageEnv {
+export function diskEnv(dir: string, isIgnored: (path: string) => boolean, files: string[]): CoverageEnv {
   const pkgPath = join(dir, 'package.json');
   let scripts: Set<string> | null = null;
   if (existsSync(pkgPath)) {
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
     scripts = new Set(Object.keys(pkg.scripts ?? {}));
   }
+  // A document may start a path with the repository's own name (`app/AGENTS.md` inside `app`).
+  const own = `${basename(resolve(dir))}/`;
   return {
     readDoc: (doc) => {
       const path = join(dir, doc);
-      return existsSync(path) ? readFileSync(path, 'utf8') : null;
+      return existsSync(path) && statSync(path).isFile() ? readFileSync(path, 'utf8') : null;
     },
-    exists: (path) => existsSync(join(dir, path)),
+    exists: (path) =>
+      existsSync(join(dir, path)) || (path.startsWith(own) && existsSync(join(dir, path.slice(own.length)))),
     isIgnored,
+    files,
     scripts,
   };
 }

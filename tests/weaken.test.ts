@@ -54,6 +54,16 @@ describe('weaken', () => {
     ]);
   });
 
+  it('counts adding a names filter or dropping a name as weakenings, not removing the filter', () => {
+    const line = "targets: ['src/plugins/*.ts']";
+    const named = BASE.replace(line, `${line}\n    names: ['run*', 'start*']`);
+    const fewer = BASE.replace(line, `${line}\n    names: ['run*']`);
+    const what = (a: string, b: string) => weakenings(parseConfig(a), parseConfig(b)).map((w) => w.what);
+    expect(what(BASE, named)).toEqual(['"names" added: run*, start*']);
+    expect(what(named, fewer)).toEqual(['"names" lost start*']);
+    expect(what(named, BASE)).toEqual([]);
+  });
+
   it('counts switching off transitive and switching on ignore_type_only as weakenings', () => {
     const base = BASE.replace("targets: ['src/plugins/*.ts']", "targets: ['src/plugins/*.ts']\n    transitive: true");
     const head = BASE.replace("targets: ['src/plugins/*.ts']", "targets: ['src/plugins/*.ts']\n    ignore_type_only: true");

@@ -1,6 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config.js';
-import { coverage, formatCoverage, splitBlocks, splitSentences, staleReferences, type CoverageEnv } from '../src/coverage.js';
+import { coverage, diskEnv, formatCoverage, splitBlocks, splitSentences, staleReferences, type CoverageEnv } from '../src/coverage.js';
 
 const DOC = `# Project
 
@@ -29,7 +32,7 @@ const config = (sources: string[], prose = '') =>
   );
 
 function env(docs: Record<string, string>, extra: Partial<CoverageEnv> = {}): CoverageEnv {
-  return { readDoc: (doc) => docs[doc] ?? null, exists: () => true, isIgnored: () => false, scripts: null, ...extra };
+  return { readDoc: (doc) => docs[doc] ?? null, exists: () => true, isIgnored: () => false, files: Object.keys(docs), scripts: null, ...extra };
 }
 
 describe('splitting', () => {
@@ -138,26 +141,67 @@ describe('stale references', () => {
     'Generated: `.venv/bin/python`. Patterns: `dist/*.js`, `<OUT_DIR>/assets/`, `scripts/gen_*.sh`.',
     'Links: `https://example.com/a/b`. Folder: `src/lib/`. Next to the doc: `notes/a.md`.',
     'Run `npm run docs:build`, `npm run gone:script` or `npm test`.',
+    'Per lens: `npm run docs:lens:<lens>` or `npm run gone:<lens>`. Script: `scripts/seed`, not `scripts/gone`.',
     '```sh',
     'cat src/in-a-fence.ts `src/also-fenced.ts`',
     '```',
   ].join('\n');
-  const present = new Set(['src/api/routes.ts', 'src/lib', 'docs/notes/a.md']);
+  const present = new Set(['src/api/routes.ts', 'src/lib', 'docs/notes/a.md', 'scripts/seed.mjs']);
 
   it('lists missing paths and scripts, skipping patterns, URLs, ignored files and fences', () => {
     const e = env({}, {
       exists: (p) => present.has(p),
       isIgnored: (p) => p.startsWith('.venv/'),
-      scripts: new Set(['docs:build', 'test']),
+      scripts: new Set(['docs:build', 'docs:lens:global', 'test']),
     });
     expect(staleReferences('docs/CLAUDE.md', doc, e)).toEqual([
       'docs/CLAUDE.md:1: `src/gone.ts` does not exist',
       'docs/CLAUDE.md:4: npm script "gone:script" is not in package.json',
+      'docs/CLAUDE.md:5: `scripts/gone` does not exist',
+      'docs/CLAUDE.md:5: no npm script starts with "gone:"',
     ]);
   });
 
   it('checks no scripts when the repository has no package.json', () => {
     const e = env({}, { exists: () => true, scripts: null });
     expect(staleReferences('CLAUDE.md', doc, e)).toEqual([]);
+  });
+});
+
+describe('disk environment', () => {
+  it('accepts a path that starts with the repository folder name', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gatelocal-cov-'));
+    try {
+      const repo = join(tmp, 'app');
+      mkdirSync(repo);
+      writeFileSync(join(repo, 'AGENTS.md'), '');
+      const e = diskEnv(repo, () => false, []);
+      expect(e.exists('app/AGENTS.md')).toBe(true);
+      expect(e.exists('app/GONE.md')).toBe(false);
+      expect(e.exists('other/AGENTS.md')).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('rule files nothing cites', () => {
+  const rules = config(['AGENTS.md:1']);
+  const docs = {
+    'AGENTS.md': 'Never a.\n',
+    'CLAUDE.md': 'Never a.\n',
+    '.cursor/rules/x.mdc': '---\ndescription: never counted\n---\n\nNever b.\n',
+    '.github/copilot-instructions.md': 'Only c.\n',
+    'sub/GEMINI.md': 'No instruction here.\n',
+    'docs/notes.md': 'Never d.\n',
+  };
+
+  it('lists their instructions as not decided, skipping copies, frontmatter and other markdown', () => {
+    const result = coverage(rules, env(docs));
+    expect(result.docs.map((d) => [d.doc, d.instructions.map((s) => [s.from, s.status])])).toEqual([
+      ['.cursor/rules/x.mdc', [[5, 'uncovered']]],
+      ['.github/copilot-instructions.md', [[1, 'uncovered']]],
+      ['AGENTS.md', [[1, 'cited']]],
+    ]);
   });
 });
