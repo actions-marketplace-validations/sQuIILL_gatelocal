@@ -1,6 +1,6 @@
 {
   "name": "gatelocal",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "description": "Find out which rules in your AGENTS.md or CLAUDE.md catch real problems, then check every commit against them.",
   "type": "module",
