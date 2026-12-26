@@ -177,7 +177,10 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
   for (const call of calls) {
     const dir = stagingDir(call, cwd);
     if (ruleRoot(dir, root) !== root) continue; // another repository
-    const specs = call.paths.length > 0 ? pathspecs(call, dir) : [':/'];
+    // `git add ':!x' $UNSET` stages all but x: the variable word goes, unless it was the only one.
+    const known = call.paths.filter((p) => !/^\$\{?\w+\}?$/.test(p));
+    const paths = known.some((p) => /^:[!^]/.test(p)) ? known : call.paths;
+    const specs = paths.length > 0 ? pathspecs({ ...call, paths }, dir) : [':/'];
     const list = (part: string[]) => {
       const changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', ...part]);
       const untracked = call.untracked

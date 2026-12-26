@@ -32,7 +32,7 @@ import { backtest, backtestSummary, backtestTsv } from './backtest.js';
 import { applyBaseline, buildBaseline, formatBaseline, loadBaseline } from './baseline.js';
 import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
-import { commitChanges, isIgnored, listFiles, rangeChanges, isRepository, repoRoot, showFile, stagedChanges, mergeBase } from './diff.js';
+import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, repositoryProblem, showFile, stagedChanges, mergeBase } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
 import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
@@ -114,8 +114,9 @@ function main(argv: string[]): number {
   const near = resolve(repo, 'gatelocal.yml');
     const configPath = resolve(values.config ?? (existsSync(near) ? near : resolve(topFolder(repo), 'gatelocal.yml')));
 
-  if (['check', 'coverage', 'weaken', 'baseline', 'backtest'].includes(command) && !isRepository(repo)) {
-    console.error(`${command}: ${repo} is not a git repository`);
+  const problem = ['check', 'coverage', 'weaken', 'baseline', 'backtest'].includes(command) ? repositoryProblem(repo) : null;
+  if (problem !== null) {
+    console.error(`${command}: ${problem}`);
     return 2;
   }
 
@@ -282,9 +283,9 @@ function main(argv: string[]): number {
         }
       }
       const repos = (rest.length > 0 ? rest : ['.']).map((dir) => topFolder(resolve(dir)));
-      const other = repos.find((dir) => !isRepository(dir));
+      const other = repos.map(repositoryProblem).find((p) => p !== null);
       if (other !== undefined) {
-        console.error(`report: ${other} is not a git repository`);
+        console.error(`report: ${other}`);
         return 2;
       }
       const rows = repos.map((dir) => ({ repo: dir, summary: summarize(readLog(logPath(dir)), since) }));

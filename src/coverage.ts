@@ -220,14 +220,18 @@ export function staleReferences(doc: string, text: string, env: CoverageEnv): st
       out.push(`${where}: \`${token}\` does not exist`);
     }
     if (env.scripts) {
-      for (const m of line.matchAll(/\bnpm (?:run(?:-script)?(?: (?:-w|--workspace)[ =][\w@./-]+| --?[\w-]+(?:=[\w@./-]+)?)* ([\w:.@/][\w:.@/-]*)(<)?|(test)\b)/g)) {
+      for (const m of line.matchAll(/\bnpm (?:run(?:-script)?(?= )|(test)\b)/g)) {
+        const script = m[1] ?? scriptName(line.slice(m.index + m[0].length));
+        if (script === null) continue;
+        const prefix = script.endsWith('<');
         const scripts = env.scripts;
-        if (m[2]) {
+        if (prefix) {
           // `npm run pages:read:<lens>`: a family of scripts; at least one must exist.
-          if (![...scripts].some((s) => s.startsWith(m[1]))) out.push(`${where}: no npm script starts with "${m[1]}"`);
+          const start = script.slice(0, -1);
+          if (![...scripts].some((s) => s.startsWith(start))) out.push(`${where}: no npm script starts with "${start}"`);
           continue;
         }
-        const name = (m[1] ?? m[3]).replace(/[.,:]$/, '');
+        const name = script.replace(/[.,:]$/, '');
         if (!scripts.has(name)) out.push(`${where}: npm script "${name}" is not in package.json`);
       }
     }
@@ -381,6 +385,19 @@ function leaves(dir: string, path: string): boolean {
 /** A backticked token with a `/` that is no path of this repository. */
 const NOT_A_FILE =
   /^(?:(?:origin|upstream)\/|(?:application\/(?:json|xml|pdf|zip|yaml|javascript|octet-stream|x-www-form-urlencoded)|text\/(?:plain|html|css|csv|javascript|markdown|xml)|image\/(?:png|jpeg|gif|webp|svg\+xml)|multipart\/form-data)$)/;
+
+/**
+ * The script named after `npm run`, with a trailing `<` for a family of them; null when none is.
+ * Word by word: one pattern over all the flags backtracks exponentially.
+ */
+function scriptName(rest: string): string | null {
+  const words = rest.split('`')[0].split(' ').filter((w) => w !== '');
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === '-w' || words[i] === '--workspace' || words[i] === '--prefix') i++;
+    else if (!words[i].startsWith('-')) return /^[\w:.@/][\w:.@/-]*<?/.exec(words[i])?.[0] ?? null;
+  }
+  return null;
+}
 
 /** Parses a rule file read from a base commit; its rule tests are not run. */
 export function parseBaseConfig(text: string | null, origin: string): Config | null {

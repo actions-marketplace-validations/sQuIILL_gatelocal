@@ -50,7 +50,7 @@ runs:
         for name in REPORT_ONLY WEAKEN COVERAGE; do
           value="INPUT_$name"
           case "${!value}" in
-            true | false) ;;
+            true | false | '') ;;
             *)
               echo "::error::GateLocal: report-only, weaken and coverage take true or false."
               exit 2

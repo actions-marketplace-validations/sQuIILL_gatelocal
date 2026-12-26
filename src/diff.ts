@@ -83,11 +83,35 @@ function numstat(fields: string[]): Array<{ path: string; binary: boolean }> {
 
 /**
  * Against the working tree, a file that was only touched or rewritten with the same bytes is listed
- * as modified, since the index is not refreshed. Its content and mode did not change: not listed by
- * `--numstat`.
+ * as modified, since the index is not refreshed. `--numstat` leaves such a text file out; a binary
+ * one it lists either way, so that one's content is hashed and compared.
  */
+function changedFiles(dir: string, args: string[]): Array<{ path: string; binary: boolean }> {
+  const counted = numstat(git(dir, ['diff', '--numstat', '-z', ...args]).split('\0'));
+  if (!counted.some((f) => f.binary)) return counted;
+  // `:<mode> <mode> <id> <id> M`, path; an id of zeros is a working tree file git has not read.
+  const raw = git(dir, ['diff', '--raw', '--no-abbrev', '-z', ...args]).split('\0');
+  const before = new Map<string, string>();
+  for (let i = 0; i + 1 < raw.length; i++) {
+    const m = /^:(\d+) (\d+) ([0-9a-f]+) 0+ M$/.exec(raw[i]);
+    if (m && m[1] === m[2]) before.set(raw[i + 1], m[3]);
+  }
+  const unread = counted.filter((f) => f.binary && before.has(f.path)).map((f) => f.path);
+  if (unread.length === 0) return counted;
+  const root = repoRoot(dir);
+  const same = new Set<string>();
+  for (let i = 0; i < unread.length; i += 200) {
+    const batch = unread.slice(i, i + 200);
+    const ids = git(root, ['hash-object', '--', ...batch]).split('\n');
+    batch.forEach((path, n) => {
+      if (ids[n] === before.get(path)) same.add(path);
+    });
+  }
+  return counted.filter((f) => !same.has(f.path));
+}
+
 export function reallyChanged(dir: string, args: string[]): Set<string> {
-  return new Set(numstat(git(dir, ['diff', '--numstat', '--no-renames', '-z', ...args]).split('\0')).map((f) => f.path));
+  return new Set(changedFiles(dir, ['--no-renames', ...args]).map((f) => f.path));
 }
 
 /** Parses `git diff --name-status -z` output. */
@@ -257,7 +281,7 @@ function buildChangeSet(
   };
   // A file with a NUL byte or a `-diff` attribute counts as binary and would have no lines. Source
   // files, and any other one that holds no NUL byte, are read as text; images and archives are not.
-  const counted = numstat(git(repo, ['diff', ...common, '--numstat', '-z', ...diffArgs]).split('\0'));
+  const counted = changedFiles(repo, [...common, ...diffArgs]);
   const binary = new Set(counted.filter((f) => f.binary).map((f) => f.path));
   const changed = new Set(counted.map((f) => f.path));
   const names = listedNames.filter((f) => f.status !== 'modified' || changed.has(f.path));
@@ -440,13 +464,15 @@ export function isIgnored(repo: string, path: string): boolean {
 }
 
 /** Path of the repository's top folder. */
-/** Whether `dir` is in a git repository, with or without a working tree. */
-export function isRepository(dir: string): boolean {
+/** Why `dir` cannot be used as a repository (with or without a working tree), or null when it can. */
+export function repositoryProblem(dir: string): string | null {
   try {
     git(dir, ['rev-parse', '--git-dir']);
-    return true;
-  } catch {
-    return false;
+    return null;
+  } catch (error) {
+    const said = String((error as { stderr?: string }).stderr ?? '').trim();
+    if (said === '') return `${dir}: ${(error as Error).message}`;
+    return /not a git repository/.test(said) ? `${dir} is not a git repository` : `${dir}: ${said}`;
   }
 }
 

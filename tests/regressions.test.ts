@@ -597,3 +597,31 @@ describe('worse than the released version', () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe('third check', () => {
+  it('takes a touched binary or -diff file as unchanged, and a rewritten one as changed', () => {
+    repo.write('.gitattributes', '*.lock -diff\n').write('a.lock', 'x\n');
+    writeFileSync(join(repo.dir, 'logo.png'), Buffer.from([1, 0, 2]));
+    repo.commit('one');
+    for (const file of ['a.lock', 'logo.png']) utimesSync(join(repo.dir, file), new Date(0), new Date(0));
+    expect(stagedByCommand('git add -A', repo.dir, repo.dir)).toEqual([]);
+    expect(workingChanges(repo.dir, 'HEAD').files).toEqual([]);
+    writeFileSync(join(repo.dir, 'logo.png'), Buffer.from([1, 0, 3]));
+    expect(stagedByCommand('git add -A', repo.dir, repo.dir)?.map((f) => f.path)).toEqual(['logo.png']);
+  });
+
+  it('sees past an unset variable beside an exclusion', () => {
+    repo.write('a.txt', '1\n').write('src/b.txt', '1\n');
+    expect(stagedByCommand("git add -A ':!src' $X", repo.dir, repo.dir)?.map((f) => f.path)).toContain('a.txt');
+    expect(stagedByCommand('git add "$X"', repo.dir, repo.dir)).toEqual([]);
+  });
+
+  it('finds the script of npm run word by word, however many flags', () => {
+    repo.write('package.json', '{"scripts":{"build":"x"}}');
+    const env = diskEnv(repo.dir, () => false, ['package.json']);
+    const started = Date.now();
+    const doc = `npm run ${'--silent '.repeat(40)}\n\`npm run --prefix web build\`, \`npm run -w web\`, \`npm run gone\``;
+    expect(staleReferences('AGENTS.md', doc, env)).toEqual(['AGENTS.md:2: npm script "gone" is not in package.json']);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+});
