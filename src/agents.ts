@@ -46,7 +46,11 @@ function cursorInput(raw: Raw): HookInput {
   if (event === 'beforeShellExecution') {
     const cwd = firstPath(raw.cwd, roots[0]);
     if (!cwd || typeof raw.command !== 'string') throw new Error('hook: beforeShellExecution needs "command" and "cwd" or "workspace_roots"');
-    return { cwd, tool_name: 'Bash', tool_input: { command: raw.command } };
+    return { cwd, cursor: true, tool_name: 'Bash', tool_input: { command: raw.command } };
+  }
+  // Cursor also runs the after-call hooks of `.claude/settings.json`; it has no answer to read there.
+  if (typeof event === 'string' && /^(postToolUse|afterShellExecution)/.test(event)) {
+    return { cwd: firstPath(raw.cwd, roots[0]) ?? '.', hook_event_name: 'CursorAfter', tool_name: 'Bash', tool_input: {} };
   }
   if (event !== 'preToolUse') throw new Error(`hook: --agent cursor handles preToolUse and beforeShellExecution, not "${String(event)}"`);
   if (typeof raw.tool_name !== 'string' || !isObject(raw.tool_input)) throw new Error('hook: preToolUse needs "tool_name" and "tool_input"');
@@ -56,7 +60,7 @@ function cursorInput(raw: Raw): HookInput {
   const holding = typeof file === 'string' ? roots.find((root) => inside(root, file)) : undefined;
   const cwd = firstPath(input.cwd, raw.cwd, holding, roots[0]);
   if (!cwd) throw new Error('hook: preToolUse has no "cwd" and no "workspace_roots"');
-  return { cwd, tool_name: raw.tool_name === 'Shell' ? 'Bash' : raw.tool_name, tool_input: input };
+  return { cwd, cursor: true, tool_name: raw.tool_name === 'Shell' ? 'Bash' : raw.tool_name, tool_input: input };
 }
 
 export function parseHookInput(text: string, agent: Agent = 'claude'): HookInput {
@@ -70,7 +74,13 @@ export function parseHookInput(text: string, agent: Agent = 'claude'): HookInput
 
 /** The JSON to print for `agent`, or null to print nothing (the call runs). */
 export function hookOutput(result: HookResult, agent: Agent): object | null {
-  const { deny, warn } = result;
+  const { deny, warn, after } = result;
+  if (after !== undefined) {
+    // The call already ran: the agent is told, and `decision: block` only marks the result.
+    if (after === 'PostToolUse' && deny !== null) return { decision: 'block', reason: deny };
+    const context = deny ?? warn;
+    return context === null ? null : { hookSpecificOutput: { hookEventName: after, additionalContext: context } };
+  }
   if (agent === 'cursor') {
     // Cursor passes a message to the agent only with a denial, so a warning is just in the log.
     return deny !== null ? { permission: 'deny', user_message: deny, agent_message: deny } : { permission: 'allow' };

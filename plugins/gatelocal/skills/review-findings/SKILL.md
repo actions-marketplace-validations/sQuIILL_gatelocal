@@ -19,8 +19,7 @@ how the user learns whether a rule is right.
    mark a finding without the user's answer: the verdict is theirs.
 4. Run the `mark` command `report` printed for each confirmed verdict, starting it with
    `npx gatelocal` when the project has a local install.
-5. Run `npx gatelocal stats` and summarise its per-rule table: findings, hits, false alarms.
-6. Recommend per rule, without changing `gatelocal.yml` unless asked:
-   - mostly hits and enough findings to judge: raise `level` (`shadow` to `warn` to `enforce`);
-   - mostly false alarms: narrow `files` or the pattern, or move the instruction to `prose:`;
-   - too few findings: keep it as is and look again next week.
+5. Run `npx gatelocal stats` and summarise its per-rule table. The `next` column says what the
+   marks support: `ready for warn` or `ready for enforce`, `noisy` (narrow `files` or the
+   pattern, or move the instruction to `prose:`), or how many more marks are needed.
+6. Relay that advice per rule, without changing `gatelocal.yml` unless asked.

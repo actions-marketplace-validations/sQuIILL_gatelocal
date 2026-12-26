@@ -66,6 +66,14 @@ describe('git add in a command', () => {
     }
   });
 
+  it('follows comments, subshells, stage, if and a git given by path', () => {
+    repo.write('.env', 'K=1\n').write('sub/x', '1\n');
+    for (const command of ["ls # don't\ngit add .env", '(cd sub && ls); git add .env', 'if git add .env; then echo; fi', 'git stage .env', '/usr/bin/git add .env', 'cd sub && cd - && git add .env']) {
+      expect(staged(command), command).toContain('.env');
+    }
+    expect(stagings('ls # ; git add .env')).toEqual([]);
+  });
+
   it('ignores text that only mentions git add, and limits . to the folder it runs in', () => {
     repo.write('docs/a.md', 'a\n').write('.env', 'K=1\n');
     expect(stagings('echo "do not run git add -A here"')).toEqual([]);

@@ -14,6 +14,9 @@
  *   gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
  *       Reads a coding agent's "before tool" event on stdin and checks the tool call. NAME is
  *       claude (default), codex or cursor.
+ *       With --shell-writes, also registered after shell calls, it reports what a command wrote.
+ *   gatelocal setup [--repo DIR] [--agent LIST] [--mode shadow|rules]
+ *       Adds the hook entries to each agent's config file in the repository.
  *   gatelocal mark <id> hit|false [--repo DIR]
  *   gatelocal stats [--repo DIR]
  *   gatelocal report [DIR...] [--since DATE]
@@ -31,11 +34,13 @@ import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
 import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
+import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
-import { callRoot, runHook, writesOnly, type HookMode } from './hook.js';
+import { callRoot, runHook, writesOnly, type HookInput, type HookMode } from './hook.js';
+import { setupHooks } from './setup.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
 const USAGE = `Usage:
@@ -45,7 +50,8 @@ const USAGE = `Usage:
   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
   gatelocal weaken --base REF [--repo DIR] [--config FILE]
-  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
+  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor] [--shell-writes]
+  gatelocal setup [--repo DIR] [--agent claude,codex,cursor] [--mode shadow|rules]
   gatelocal mark <id> hit|false [--repo DIR]
   gatelocal stats [--repo DIR]
   gatelocal report [DIR...] [--since DATE]
@@ -65,8 +71,9 @@ function main(argv: string[]): number {
       format: { type: 'string' },
       baseline: { type: 'string' },
       strict: { type: 'boolean', default: false },
-      mode: { type: 'string', default: 'shadow' },
+      mode: { type: 'string' },
       agent: { type: 'string', default: 'claude' },
+      'shell-writes': { type: 'boolean', default: false },
       since: { type: 'string' },
       out: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
@@ -143,31 +150,39 @@ function main(argv: string[]): number {
       return 0;
     }
     case 'hook': {
-      const mode = values.mode as HookMode;
+      const mode = (values.mode ?? 'shadow') as HookMode;
       if (mode !== 'shadow' && mode !== 'rules') return usage(`hook: --mode must be shadow or rules, not "${mode}"`);
       const agent = values.agent as Agent;
       if (!AGENTS.includes(agent)) return usage(`hook: --agent must be one of ${AGENTS.join(', ')}, not "${agent}"`);
       const input = parseHookInput(readFileSync(0, 'utf8'), agent);
-      // The rule file defaults to gatelocal.yml at the root of the repository the call changes. Another
-      // repository than the agent's without one has no rules; the agent's own must have it.
-      const changed = callRoot(input);
-      let hookConfig = configPath;
-      if (!values.config && changed !== null) {
-        hookConfig = resolve(changed, 'gatelocal.yml');
-        if (!existsSync(hookConfig) && changed !== repoRoot(input.cwd)) return allow(agent);
-      }
-      if (changed === null) return allow(agent);
-      let config: Config;
+      const after = input.hook_event_name?.startsWith('PostToolUse') ? (input.hook_event_name as 'PostToolUse') : undefined;
       try {
-        config = loadCheckedConfig(hookConfig);
+        return runHookCommand(input, mode, agent, values.config ? configPath : null, values['shell-writes']);
       } catch (error) {
-        // Refusing this too would leave the agent no way to repair the rule file.
-        if (!writesOnly(input, hookConfig)) throw error;
-        console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
-        return allow(agent);
+        if (after === undefined) throw error;
+        // The call already ran, so exit 2 would protect nothing: say that it went unchecked.
+        const warn = `GateLocal could not check what the command wrote: ${error instanceof Error ? error.message : String(error)}`;
+        console.error(warn);
+        const output = hookOutput({ findings: [], deny: null, warn, after }, agent);
+        if (output) console.log(JSON.stringify(output));
+        return 0;
       }
-      const output = hookOutput(runHook(config, input, mode), agent);
-      if (output) console.log(JSON.stringify(output));
+    }
+    case 'setup': {
+      const mode = values.mode as HookMode | undefined;
+      if (mode !== undefined && mode !== 'shadow' && mode !== 'rules') return usage(`setup: --mode must be shadow or rules, not "${mode}"`);
+      const agents = values.agent.split(',').map((a) => a.trim()) as Agent[];
+      const unknown = agents.find((a) => !AGENTS.includes(a));
+      if (unknown !== undefined) return usage(`setup: --agent takes ${AGENTS.join(', ')} (comma separated), not "${unknown}"`);
+      const root = repoRoot(repo);
+      if (!existsSync(resolve(root, 'node_modules', '.bin', 'gatelocal'))) {
+        console.error('setup: the hooks run the copy in node_modules; run `npm install --save-dev gatelocal` here first');
+        return 2;
+      }
+      for (const line of setupHooks(root, agents, mode)) console.log(line);
+      if (agents.includes('codex')) console.log('Codex: trust the project and approve the hook with /hooks, or Codex skips it.');
+      if (agents.includes('claude') && agents.includes('cursor')) console.log('Cursor also runs the Claude Code hook, so it checks each call twice; a problem is still counted once.');
+      if (!existsSync(resolve(root, 'gatelocal.yml'))) console.log('There is no gatelocal.yml yet: until there is, the hooks block the calls they check.');
       return 0;
     }
     case 'weaken': {
@@ -210,8 +225,16 @@ function main(argv: string[]): number {
       for (const w of weeks) console.log([w.week, w.runs, w.findings, w.hit, w.false, w.unmarked].join('\t'));
       const rules = ruleStats(events);
       if (rules.length > 0) {
-        console.log('\nrule\tfindings\thit\tfalse\tunmarked');
-        for (const r of rules) console.log([r.rule, r.findings, r.hit, r.false, r.unmarked].join('\t'));
+        // Without a rule file there are no levels to advise on; a broken one is still an error.
+        const levels = existsSync(configPath) ? new Map(loadCheckedConfig(configPath).rules.map((r) => [r.id, r.level])) : null;
+        console.log(`\nrule\tlevel\tfindings\thit\tfalse\tunmarked\tfalse %${levels ? '\tnext' : ''}`);
+        for (const r of rules) {
+          const level = levels?.get(r.rule) ?? null;
+          const share = falseShare(r);
+          const row = [r.rule, level ?? '-', r.findings, r.hit, r.false, r.unmarked, share === null ? '-' : Math.round(share * 100)];
+          if (levels) row.push(nextStep(r, level));
+          console.log(row.join('\t'));
+        }
       }
       return 0;
     }
@@ -251,6 +274,32 @@ function main(argv: string[]): number {
       console.error(`Unknown command "${command}"\n${USAGE}`);
       return 2;
   }
+}
+
+/** Checks one hooked call with the rule file of the repository it changes. */
+function runHookCommand(input: HookInput, mode: HookMode, agent: Agent, explicit: string | null, shellWrites: boolean): number {
+  if (input.hook_event_name === 'CursorAfter') return allow(agent);
+  // The rule file defaults to gatelocal.yml at the root of the repository the call changes. Another
+  // repository than the agent's without one has no rules; the agent's own must have it.
+  const changed = callRoot(input);
+  if (changed === null) return allow(agent);
+  const hookConfig = explicit ?? resolve(changed, 'gatelocal.yml');
+  if (explicit === null && !existsSync(hookConfig)) {
+    // After a call, a missing rule file means the command itself removed it or left the project.
+    if (changed !== repoRoot(input.cwd) || input.hook_event_name?.startsWith('PostToolUse')) return allow(agent);
+  }
+  let config: Config;
+  try {
+    config = loadCheckedConfig(hookConfig);
+  } catch (error) {
+    // Refusing this too would leave the agent no way to repair the rule file.
+    if (!writesOnly(input, hookConfig)) throw error;
+    console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
+    return allow(agent);
+  }
+  const output = hookOutput(runHook(config, input, mode, new Date(), shellWrites), agent);
+  if (output) console.log(JSON.stringify(output));
+  return 0;
 }
 
 /**
