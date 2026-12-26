@@ -3,9 +3,13 @@
  * Only read-only git commands are used.
  */
 import { execFileSync } from 'node:child_process';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
+import { join } from 'node:path';
 
-/** Hash of git's empty tree; the base for a root commit. */
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+/** The id of the empty tree, which depends on the repository's hash function. */
+function emptyTree(repo: string): string {
+  return git(repo, ['hash-object', '-t', 'tree', '/dev/null']).trim();
+}
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'type_changed';
 
@@ -182,6 +186,59 @@ function buildChangeSet(
   };
 }
 
+/**
+ * Everything in the working folder that differs from commit `base`: tracked changes, staged or
+ * not, and untracked files that are not ignored.
+ */
+export function workingChanges(repo: string, base: string): ChangeSet {
+  const root = repoRoot(repo);
+  const tracked = buildChangeSet(root, 'working', [base], ':');
+  // A symlink's content is its target, as in git.
+  const read = (path: string): string | null => {
+    const full = join(root, path);
+    const stat = lstatSync(full, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) return readlinkSync(full);
+    return stat?.isFile() ? readFileSync(full, 'utf8') : null;
+  };
+  // A plain `mv` shows as a deletion plus an untracked file: the same content is not new.
+  const moved = new Set(
+    tracked.files.filter((f) => f.status === 'deleted').map((f) => git(root, ['rev-parse', `${base}:${f.path}`]).trim())
+  );
+  const untracked: ChangedFile[] = [];
+  const skipped: string[] = [];
+  for (const path of git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0')) {
+    if (path === '') continue;
+    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    if (!stat?.isFile()) continue;
+    let content: string;
+    try {
+      if (stat.size > MAX_UNTRACKED_BYTES) throw new Error('too large');
+      content = readFileSync(join(root, path), 'utf8');
+    } catch {
+      skipped.push(path);
+      continue;
+    }
+    if (content.includes('\0') && !TEXT_FILE.test(path)) continue;
+    const same = moved.size > 0 && moved.has(git(root, ['hash-object', '--', path]).trim());
+    const lines = content.split('\n');
+    if (content.endsWith('\n')) lines.pop();
+    untracked.push({ path, status: 'added', added: same ? [] : lines.map((text, i) => ({ line: i + 1, text: text.replace(/\r$/, '') })) });
+  }
+  if (skipped.length > 0) console.error(`gatelocal: not checked (unreadable or over 2 MB): ${skipped.join(', ')}`);
+  return { ref: 'working', files: [...tracked.files, ...untracked], readFile: read };
+}
+
+const MAX_UNTRACKED_BYTES = 2 * 1024 * 1024;
+
+/** The commit HEAD points at, or the empty tree before the first commit. */
+export function headOrEmpty(repo: string): string {
+  try {
+    return git(repo, ['rev-parse', '--verify', '-q', 'HEAD']).trim();
+  } catch {
+    return emptyTree(repo);
+  }
+}
+
 /** Changes staged in the index of `repo`. */
 export function stagedChanges(repo: string): ChangeSet {
   return buildChangeSet(repo, 'staged', ['--cached'], ':');
@@ -190,11 +247,11 @@ export function stagedChanges(repo: string): ChangeSet {
 /** Changes introduced by `commit` relative to its first parent (empty tree for a root commit). */
 export function commitChanges(repo: string, commit: string): ChangeSet {
   const sha = git(repo, ['rev-parse', '--verify', `${commit}^{commit}`]).trim();
-  let base = EMPTY_TREE;
+  let base: string;
   try {
     base = git(repo, ['rev-parse', '--verify', '-q', `${sha}^1`]).trim();
   } catch {
-    base = EMPTY_TREE; // root commit has no parent
+    base = emptyTree(repo); // root commit has no parent
   }
   return buildChangeSet(repo, sha, [base, sha], `${sha}:`);
 }

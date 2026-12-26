@@ -41,8 +41,11 @@ export function shellCommands(line: string): string[][] {
       while ('<>&'.includes(text[i + 1] ?? '')) i++;
       while (text[i + 1] === ' ') i++;
       while (i + 1 < text.length && !' \t\n;|&()<>'.includes(text[i + 1])) i++;
+    } else if (c === '#' && word === null) {
+      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
     } else if (';|&()\n'.includes(c)) {
       endCommand();
+      if (c === '(' || c === ')') commands.push([c]); // a subshell keeps its `cd` to itself
     } else if (c === ' ' || c === '\t') {
       endWord();
     } else {
@@ -54,7 +57,7 @@ export function shellCommands(line: string): string[][] {
 }
 
 /** Words that may stand before the program of a command. */
-const PREFIX = /^(?:[A-Za-z_]\w*=.*|sudo|command|time|exec|nohup|env|then|do|else|!|\{)$/;
+const PREFIX = /^(?:[A-Za-z_]\w*=.*|sudo|command|time|exec|nohup|env|if|elif|while|until|then|do|else|!|\{)$/;
 
 export interface Staging {
   /** Folder the git command runs in, relative parts still to be resolved in order. */
@@ -72,21 +75,25 @@ const COMMIT_VALUE = 'mFCct';
 /** What each `git add` / `git commit` in `line` would stage. */
 export function stagings(line: string): Staging[] {
   const out: Staging[] = [];
-  const cds: string[] = [];
+  let cds: string[] = [];
+  const outer: string[][] = [];
   for (const words of shellCommands(line)) {
+    if (words[0] === '(') outer.push([...cds]);
+    if (words[0] === ')') cds = outer.pop() ?? [];
     let i = 0;
     while (i < words.length && PREFIX.test(words[i])) i++;
     if (words[i] === 'cd') {
-      if (words[i + 1] && words[i + 1] !== '-') cds.push(words[i + 1]);
+      if (words[i + 1] === '-') cds.pop();
+      else if (words[i + 1]) cds.push(words[i + 1]);
       continue;
     }
-    if (words[i] !== 'git') continue;
+    if (words[i]?.split('/').pop() !== 'git') continue;
     const dirs = [...cds];
     for (i++; i < words.length && words[i].startsWith('-'); i++) {
       if (words[i] === '-C') dirs.push(words[++i] ?? '.');
       else if (words[i] === '-c') i++;
     }
-    const sub = words[i];
+    const sub = words[i] === 'stage' ? 'add' : words[i];
     if (sub !== 'add' && sub !== 'commit') continue;
     const paths: string[] = [];
     let all = false;

@@ -59,6 +59,17 @@ if (!bin) {
   );
 }
 
-const run = spawnSync(process.execPath, [bin, 'hook', '--mode', 'shadow'], { input: stdin, stdio: ['pipe', 'inherit', 'inherit'] });
+// Checking what a shell command wrote needs gatelocal 0.6.0; an older copy only checks before a call.
+const [major, minor] = JSON.parse(readFileSync(join(dirname(bin), '..', 'package.json'), 'utf8')).version.split('.').map(Number);
+const shellWrites = major > 0 || minor >= 6;
+let event;
+try {
+  event = JSON.parse(stdin).hook_event_name;
+} catch {
+  event = undefined; // gatelocal reports the unreadable input itself
+}
+if (!shellWrites && typeof event === 'string' && event.startsWith('Post')) process.exit(0);
+
+const run = spawnSync(process.execPath, [bin, 'hook', '--mode', 'shadow', ...(shellWrites ? ['--shell-writes'] : [])], { input: stdin, stdio: ['pipe', 'inherit', 'inherit'] });
 if (run.error) block(`cannot run ${bin}: ${run.error.message}`);
 process.exit(run.status ?? 2);
