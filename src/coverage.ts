@@ -359,7 +359,7 @@ export function diskEnv(dir: string, isIgnored: (path: string) => boolean, files
   return {
     readDoc: (doc) => {
       const path = join(dir, doc);
-      if (leaves(dir, resolve(dir, doc)) || !existsSync(path) || !statSync(path).isFile()) return null;
+      if ((process.env.CI && leaves(dir, resolve(dir, doc))) || !existsSync(path) || !statSync(path).isFile()) return null;
       // In CI a pull request's link could make the log quote a file of the runner.
       if (process.env.CI && leaves(realpathSync(dir), realpathSync(path))) return null;
       return readFileSync(path, 'utf8');

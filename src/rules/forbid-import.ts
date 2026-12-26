@@ -78,7 +78,7 @@ export function listImports(path: string, content: string): ImportRef[] {
       const isRequire = /^(require|require\.resolve|module\.require)$/.test(node.expression.getText(sf));
       if ((isDynamicImport || isRequire) && node.arguments.length > 0) add(node, node.arguments[0]);
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      add(node, node.argument.literal as ts.Expression, true);
+      add(node, node.argument.literal as ts.Expression, true, []); // a type takes no value
     }
   };
   // A list instead of recursion: a long `'a' + 'b' + ...` nests deeper than the stack allows.

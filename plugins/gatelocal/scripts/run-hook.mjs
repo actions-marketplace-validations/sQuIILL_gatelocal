@@ -42,17 +42,27 @@ if (typeof file === 'string') {
 }
 
 function git(at, args) {
-  const run = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: at, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-  if (run.error) block(`cannot run git in ${at}: ${run.error.message}`);
-  return run;
+  return spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: at, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
 }
 
-/** The root of the repository holding `at`, or null outside one. Any other git failure blocks. */
+/** Whether a folder at or above `at` has a rule file. */
+function ruled(at) {
+  for (let dir = resolve(at); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, 'gatelocal.yml'))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+/**
+ * The root of the repository holding `at`, or null outside one. When git fails for another reason
+ * the call is blocked only where there are rules: other projects must stay usable.
+ */
 function repository(at) {
   const run = git(at, ['rev-parse', '--show-toplevel']);
   if (run.status === 0) return run.stdout.trim();
   if (/not a git repository|must be run in a work tree/.test(run.stderr)) return null;
-  return block(`git cannot read the repository at ${at}: ${run.stderr.trim()}`);
+  if (!ruled(at)) return null;
+  return block(`git cannot read the repository at ${at}: ${run.error?.message ?? run.stderr.trim()}`);
 }
 
 const root = repository(dir);
@@ -67,7 +77,7 @@ const own =
   existsSync(project) &&
   repository(project) === root &&
   // Committed under any spelling (a case-insensitive disk), or `node_modules` linked elsewhere.
-  git(root, ['ls-files', '--', ':(icase)node_modules']).stdout === '' &&
+  git(root, ['ls-files', '--', ':(icase)node_modules']).stdout === '' && // undefined when git failed
   // The folder must be spelled exactly so: a disk may open `node_moduleſ` under this name.
   readdirSync(root).includes('node_modules') &&
   lstatSync(join(root, 'node_modules')).isDirectory();

@@ -1,11 +1,11 @@
 import { diskEnv, staleReferences } from '../src/coverage.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, utimesSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, basename } from 'node:path';
 import { parseConfig } from '../src/config.js';
-import { commitChanges, looksUtf16, showFile, stagedChanges, workingChanges } from '../src/diff.js';
+import { commitChanges, looksUtf16, showFile, stagedChanges, workingChanges, statOf } from '../src/diff.js';
 import { callRoots, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
 import { logPath, ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
 import { runRules } from '../src/rules/index.js';
@@ -560,5 +560,40 @@ describe('what a new user would meet', () => {
     const said = runHook(config, write, 'rules').deny ?? '';
     if (process.platform === 'darwin') expect(said).toContain('console');
     expect(said).not.toContain('\u001b');
+  });
+});
+
+describe('worse than the released version', () => {
+  it('takes a file that was only touched as unchanged', () => {
+    repo.write('m/1.sql', 'a\n').commit('one');
+    utimesSync(join(repo.dir, 'm/1.sql'), new Date(0), new Date(0));
+    expect(stagedByCommand('git add -A', repo.dir, repo.dir)).toEqual([]);
+    expect(workingChanges(repo.dir, 'HEAD').files).toEqual([]);
+    chmodSync(join(repo.dir, 'm/1.sql'), 0o755);
+    expect(stagedByCommand('git commit -am x', repo.dir, repo.dir)?.map((f) => f.path)).toEqual(['m/1.sql']);
+  });
+
+  it('asks about a path below a file without throwing', () => {
+    repo.write('d.json', '{}\n');
+    expect(statOf(join(repo.dir, 'd.json/index.ts'))).toBeUndefined();
+    expect(statOf(join(repo.dir, 'd.json/index.ts'), false)).toBeUndefined();
+  });
+
+  it('reads `[!x]` as the shell does and halves past a refused path', () => {
+    repo.write('secrets.txt', '1\n').write('beta.key', '1\n');
+    const staged = (command: string) => stagedByCommand(command, repo.dir, repo.dir)?.map((f) => f.path) ?? [];
+    expect(staged('git add [!s]*')).toContain('beta.key');
+    expect(staged('git add [!s]*')).not.toContain('secrets.txt');
+    expect(staged('git add beta.key ../nope secrets.txt').sort()).toEqual(['beta.key', 'secrets.txt']);
+  });
+
+  it('takes an import type as a type, and reads a cited document outside the repository', () => {
+    repo.write('jobs.ts', 'export type Result = 1\n').write('a.ts', "let t: import('./jobs').Result\n").git('add', '-A');
+    const config = parseConfig(`version: 1\nrules:\n  - { id: i, kind: forbid-import, files: ['a.ts'], modules: ['./jobs'], names: ['run*'], message: m, source: 'A.md:1' }\n`);
+    expect(runRules(config, stagedChanges(repo.dir))).toEqual([]);
+    vi.stubEnv('CI', '');
+    repo.commit('one');
+    expect(showFile(repo.dir, 'HEAD', '../nowhere.md')).toBeNull();
+    vi.unstubAllEnvs();
   });
 });

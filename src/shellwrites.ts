@@ -4,10 +4,10 @@
  * there, and after it, to report only what the command brought in.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Config } from './config.js';
-import { headOrEmpty, workingChanges } from './diff.js';
+import { headOrEmpty, workingChanges, statOf } from './diff.js';
 import { logPath } from './log.js';
 import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
 
@@ -33,7 +33,7 @@ export function rememberBefore(config: Config, root: string, id: string): void {
   // A call that was refused or cancelled gets no event after it, so its record stays behind.
   for (const name of readdirSync(dirname(path))) {
     const old = join(dirname(path), name);
-    if (Date.now() - (statSync(old, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > 86_400_000) rmSync(old, { force: true });
+    if (Date.now() - (statOf(old)?.mtimeMs ?? Date.now()) > 86_400_000) rmSync(old, { force: true });
   }
   const seen: Seen[] = findings(config, root).map(({ rule, path: file, detail }) => ({ rule, path: file, detail }));
   writeFileSync(path, JSON.stringify(seen));

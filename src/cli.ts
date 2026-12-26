@@ -105,7 +105,9 @@ function main(argv: string[]): number {
   if (allowed) {
     const extra = argv.slice(0, argv.indexOf('--') === -1 ? argv.length : argv.indexOf('--')).filter((a) => a.startsWith('--')).map((a) => a.slice(2).split('=')[0]).find((name) => name !== 'repo' && !allowed.includes(name));
     if (extra !== undefined) return usage(`${command}: --${extra} is not an option of this command`);
-    if (rest.length > 0 && command !== 'mark' && command !== 'report') return usage(`${command}: unexpected argument "${rest[0]}"`);
+    // lint-staged appends file names to `check`, which checks every staged change anyway.
+    if (rest.length > 0 && command === 'check' && rest.every((a) => existsSync(a))) console.error('gatelocal: check takes no file names; it checks every staged change');
+    else if (rest.length > 0 && command !== 'mark' && command !== 'report') return usage(`${command}: unexpected argument "${rest[0]}"`);
     for (const [name, value] of Object.entries(values)) if (value === '') return usage(`${command}: --${name} is empty`);
   }
   const repo = resolve(values.repo as string);

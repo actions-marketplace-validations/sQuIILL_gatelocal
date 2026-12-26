@@ -82,7 +82,8 @@ function addFlag(command: string, flag: string): string {
   const at = GATELOCAL_HOOK.exec(command)!;
   const rest = command.slice(at.index + at[0].length);
   // `2>&1` is a redirection, not the end of the command.
-  const chained = /\s*(?:;|&&|\||&\s*$)/.exec(rest);
+  const bare = rest.replace(/"[^"]*"|'[^']*'/g, (quoted) => '_'.repeat(quoted.length));
+  const chained = /\s*(?:;|&&|\||&\s*$)/.exec(bare);
   const end = chained ? at.index + at[0].length + chained.index : command.length;
   return `${command.slice(0, end)} ${flag}${command.slice(end)}`;
 }

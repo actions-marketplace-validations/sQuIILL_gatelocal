@@ -3,7 +3,7 @@
  * Only read-only git commands are used.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
 /** The id of the empty tree, which depends on the repository's hash function. */
@@ -59,6 +59,36 @@ const STATUS: Record<string, ChangeStatus> = {
   C: 'copied',
   T: 'type_changed',
 };
+
+/** `stat` or `lstat` that says nothing, not throws, for `a-file/below` (Node 20.6 throws ENOTDIR). */
+export function statOf(path: string, follow = true): Stats | undefined {
+  try {
+    return (follow ? statSync : lstatSync)(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The paths `git diff --numstat -z` lists; a rename gives its new path. */
+function numstat(fields: string[]): Array<{ path: string; binary: boolean }> {
+  const out: Array<{ path: string; binary: boolean }> = [];
+  for (let i = 0; i < fields.length; i++) {
+    const m = /^(\d+|-)\t(\d+|-)\t/.exec(fields[i]);
+    if (!m) continue;
+    const path = fields[i].slice(m[0].length) || fields[i + 2]; // a rename: old and new follow
+    out.push({ path, binary: m[1] === '-' });
+  }
+  return out;
+}
+
+/**
+ * Against the working tree, a file that was only touched or rewritten with the same bytes is listed
+ * as modified, since the index is not refreshed. Its content and mode did not change: not listed by
+ * `--numstat`.
+ */
+export function reallyChanged(dir: string, args: string[]): Set<string> {
+  return new Set(numstat(git(dir, ['diff', '--numstat', '--no-renames', '-z', ...args]).split('\0')).map((f) => f.path));
+}
 
 /** Parses `git diff --name-status -z` output. */
 export function parseNameStatus(raw: string): Array<Omit<ChangedFile, 'added'>> {
@@ -211,7 +241,7 @@ function buildChangeSet(
   blobPrefix: string
 ): ChangeSet {
   const common = ['--no-color', '--no-ext-diff', '-M'];
-  const names = parseNameStatus(git(repo, ['diff', ...common, '--name-status', '-z', ...diffArgs]));
+  const listedNames = parseNameStatus(git(repo, ['diff', ...common, '--name-status', '-z', ...diffArgs]));
   // The person's git configuration must not change what the rules see: prefixes, text conversion,
   // files treated as binary and merged hunks would all hide added lines.
   const stable = ['--src-prefix=a/', '--dst-prefix=b/', '--no-textconv', '--inter-hunk-context=0'];
@@ -227,12 +257,10 @@ function buildChangeSet(
   };
   // A file with a NUL byte or a `-diff` attribute counts as binary and would have no lines. Source
   // files, and any other one that holds no NUL byte, are read as text; images and archives are not.
-  const fields = git(repo, ['diff', ...common, '--numstat', '-z', ...diffArgs]).split('\0');
-  const binary = new Set<string>();
-  fields.forEach((field, i) => {
-    // A renamed file has an empty path here; the old and new path are the next two fields.
-    if (field.startsWith('-\t-\t')) binary.add(field.slice(4) || fields[i + 2]);
-  });
+  const counted = numstat(git(repo, ['diff', ...common, '--numstat', '-z', ...diffArgs]).split('\0'));
+  const binary = new Set(counted.filter((f) => f.binary).map((f) => f.path));
+  const changed = new Set(counted.map((f) => f.path));
+  const names = listedNames.filter((f) => f.status !== 'modified' || changed.has(f.path));
   const candidates = names.filter((f) => f.status !== 'deleted' && binary.has(f.path));
   // The paths are relative to the root, also when `--repo` is a folder inside it.
   // A bare repository has no root folder and needs none.
@@ -279,7 +307,7 @@ export function workingChanges(repo: string, base: string): ChangeSet {
   // A symlink's content is its target, as in git.
   const read = (path: string): string | null => {
     const full = join(root, path);
-    const stat = lstatSync(full, { throwIfNoEntry: false });
+    const stat = statOf(full, false);
     if (stat?.isSymbolicLink()) return readlinkSync(full);
     return stat?.isFile() ? readFileSync(full, 'utf8') : null;
   };
@@ -291,7 +319,7 @@ export function workingChanges(repo: string, base: string): ChangeSet {
   const skipped: string[] = [];
   for (const path of git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0')) {
     if (path === '') continue;
-    const stat = lstatSync(join(root, path), { throwIfNoEntry: false });
+    const stat = statOf(join(root, path), false);
     if (!stat?.isFile()) continue;
     let content: string;
     try {
@@ -371,6 +399,10 @@ export function mergeBase(repo: string, ref: string): string {
 
 /** Content of `path` at `ref`; null when the path does not exist there or is not a blob. */
 export function showFile(repo: string, ref: string, path: string, followed = 0): string | null {
+  if (path === '..' || path.startsWith('../') || isAbsolute(path)) {
+    const full = resolve(repo, path);
+    return !process.env.CI && statOf(full)?.isFile() ? readFileSync(full, 'utf8') : null;
+  }
   const spec = `${ref}:${path}`;
   // A symlink's blob is its target: follow it, as reading the file on disk does.
   const link = followed < 5 && git(repo, ['ls-tree', '--full-tree', ref, '--', path]).startsWith('120000 ');
@@ -384,7 +416,7 @@ export function showFile(repo: string, ref: string, path: string, followed = 0):
     if (inside !== '..' && !inside.startsWith('../') && !isAbsolute(inside)) return showFile(repo, ref, inside, followed + 1);
     // Outside the repository there is no history: both sides read the file as it is now.
     if (process.env.CI) return null; // a pull request's link could quote a file of the runner
-    return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
+    return statOf(full)?.isFile() ? readFileSync(full, 'utf8') : null;
   }
   try {
     if (git(repo, ['cat-file', '-t', spec]).trim() !== 'blob') return null;

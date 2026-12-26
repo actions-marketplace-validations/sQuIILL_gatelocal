@@ -24,7 +24,7 @@ import { homedir } from 'node:os';
 import picomatch from 'picomatch';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config, Rule } from './config.js';
-import { cleanLine, git, looksUtf16, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
+import { cleanLine, git, looksUtf16, reallyChanged, repoRoot, statOf, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
 import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
 import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
@@ -165,7 +165,7 @@ function workingTreeReader(root: string, override: Map<string, string>): (path: 
   return (path) => {
     if (override.has(path)) return override.get(path) ?? null;
     const full = join(root, path);
-    return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
+    return statOf(full)?.isFile() ? readFileSync(full, 'utf8') : null;
   };
 }
 
@@ -183,24 +183,26 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
       const untracked = call.untracked
         ? listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', ...part])
         : [];
+      const modified = changed.includes('M') ? reallyChanged(dir, ['--', ...part]) : new Set<string>();
       for (let i = 0; i + 1 < changed.length; i += 2) {
+        if (changed[i] === 'M' && !modified.has(changed[i + 1])) continue;
         const status = changed[i] === 'D' ? 'deleted' : changed[i] === 'A' ? 'added' : 'modified';
         files.set(changed[i + 1], { path: changed[i + 1], status, added: [] });
       }
       for (const path of untracked) files.set(path, { path, status: 'added', added: [] });
     };
-    // All at once, so an exclusion (`:!.env`) applies to the others; one by one if git refuses one.
-    try {
-      for (let i = 0; i < specs.length; i += 500) list(specs.slice(i, i + 500));
-    } catch {
-      for (const spec of specs) {
-        try {
-          list([spec]);
-        } catch {
-          continue; // outside the repository: git refuses to add it too
-        }
+    // All at once, so an exclusion (`:!.env`) applies to the others. A refused one (outside the
+    // repository) is found by halving: a process per path would outlast the hook's time.
+    const listAll = (part: string[]): void => {
+      try {
+        list(part);
+      } catch {
+        if (part.length === 1) return; // git refuses to add it too
+        listAll(part.slice(0, part.length >> 1));
+        listAll(part.slice(part.length >> 1));
       }
-    }
+    };
+    for (let i = 0; i < specs.length; i += 500) listAll(specs.slice(i, i + 500));
   }
   return [...files.values()];
 }
@@ -283,7 +285,7 @@ function expandGlob(pattern: string, dir: string): string[] {
       found = found.map((f) => (f === '' || f === '/' ? f + part : `${f}/${part}`));
       continue;
     }
-    const fits = picomatch(part, { dot: false, noglobstar: true });
+    const fits = picomatch(part.replace(/\[!/g, '[^').replace(/^!/, '\\!'), { dot: false, noglobstar: true });
     found = found.flatMap((f) => {
       return names(resolve(dir, f === '' ? '.' : f))
         .filter((name) => fits(name))
