@@ -57,7 +57,7 @@ GateLocal: 1 finding(s) in commit cddce603250f
 Requires Node.js 20.6 or newer and `git`.
 
 ```bash
-npm install --save-dev gatelocal   # in the repository you want to check
+npm install --save-dev gatelocal   # in the repository you want to check; then run it as `npx gatelocal`
 npx gatelocal check
 ```
 

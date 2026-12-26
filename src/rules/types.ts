@@ -51,7 +51,8 @@ export function coveredFiles(rule: Rule, changes: ChangeSet): ChangedFile[] {
 
 /** A detail fit to print, log or send to an agent: a minified line can be hundreds of KB. */
 export function shorten(detail: string): string {
-  return detail.length > 500 ? `${detail.slice(0, 500)}… (${detail.length} characters)` : detail;
+  const plain = detail.replace(/(?!\t)\p{Cc}/gu, '?'); // a checked line must not drive the terminal
+  return plain.length > 500 ? `${plain.slice(0, 500)}… (${detail.length} characters)` : plain;
 }
 
 export function violation(rule: Rule, path: string, line: number | null, detail: string): Violation {

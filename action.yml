@@ -47,6 +47,16 @@ runs:
         INPUT_COVERAGE: ${{ inputs.coverage }}
       run: |
         set -euo pipefail
+        for name in REPORT_ONLY WEAKEN COVERAGE; do
+          value="INPUT_$name"
+          case "${!value}" in
+            true | false) ;;
+            *)
+              echo "::error::GateLocal: report-only, weaken and coverage take true or false."
+              exit 2
+              ;;
+          esac
+        done
         config=()
         if [ -n "$INPUT_CONFIG" ]; then config=(--config "$INPUT_CONFIG"); fi
         report=()
@@ -57,7 +67,7 @@ runs:
         fi
         if [ -n "$INPUT_BASE" ]; then
           if ! git cat-file -e "$INPUT_BASE^{commit}" 2>/dev/null; then
-            echo "::error::GateLocal: base $INPUT_BASE is not in the checkout. Set fetch-depth: 0 on actions/checkout."
+            echo "::error::GateLocal: base $INPUT_BASE is not in the checkout. Set fetch-depth: 0 on actions/checkout; name a branch as origin/<branch>."
             exit 2
           fi
           node "$GATELOCAL" check --base "$INPUT_BASE" --format github ${config[@]+"${config[@]}"} ${report[@]+"${report[@]}"}

@@ -108,3 +108,11 @@ describe('plugin hook launcher', () => {
     expect(r.stderr).toContain('bogus');
   });
 });
+
+it('the README pins the version of the package', () => {
+  const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const pins = [...readme.matchAll(/(?:rev: v|gatelocal@v|Status: early \()(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  expect(pins.length).toBeGreaterThan(2);
+  expect(new Set(pins)).toEqual(new Set([version]));
+});

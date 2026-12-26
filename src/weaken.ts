@@ -94,6 +94,6 @@ export function formatWeakenings(list: Weakening[], baseLabel: string): string {
   const lines = [`GateLocal: ${list.length} weakening(s) since ${baseLabel}, ${open.length} without a new reason`];
   // Globs and ids come from the pull request: a line break in one must not start a CI command.
   for (const w of list) lines.push(`  [${w.rule}] ${w.what}${w.declared ? '  (declared in reason)' : ''}`.replace(/[\r\n]+/g, ' '));
-  if (open.length > 0) lines.push('', 'To accept a weakening, change the rule\'s `reason:` in the same edit.');
+  if (open.length > 0) lines.push('', 'To accept a loosened rule, change its `reason:` in the same edit. A removed rule cannot be accepted this way.');
   return lines.join('\n');
 }

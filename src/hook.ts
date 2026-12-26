@@ -117,10 +117,15 @@ function outside(rel: string): boolean {
 }
 
 /** `path` with symlinks resolved, also for a file that does not exist yet (its nearest existing folder). */
-function canonical(path: string): string {
+function realPath(path: string): string {
   if (existsSync(path)) return realpathSync.native(path); // the case the disk has, also on macOS
   const parent = dirname(path);
   return parent === path ? path : join(canonical(parent), basename(path));
+}
+
+/** `realPath` with names composed, as git reports them on macOS. */
+function canonical(path: string): string {
+  return process.platform === 'darwin' ? realPath(path).normalize('NFC') : realPath(path);
 }
 
 /** The file a Write/Edit/MultiEdit call targets and its content after the call. */
@@ -317,8 +322,7 @@ export function callRoots(input: HookInput): string[] {
     const root = rootOf(target);
     return root === null ? [] : [root];
   }
-  // Fails, and so blocks the call, when git cannot say where the agent is.
-  const own = repoRoot(input.cwd);
+  const own = agentRoot(input);
   const places: string[] = [];
   const command = input.tool_input.command;
   if (typeof command === 'string' && input.tool_name === 'Bash') {
@@ -330,8 +334,17 @@ export function callRoots(input: HookInput): string[] {
       if (op.op === 'update' && op.moveTo !== null) places.push(resolve(input.cwd, op.moveTo));
     }
   }
-  const roots = places.map((place) => ruleRoot(place, own)).filter((root): root is string => root !== null);
-  return [...new Set([own, ...roots])];
+  const roots = places.map((place) => ruleRoot(place, own ?? place)).filter((root): root is string => root !== null);
+  return [...new Set(own === null ? roots : [own, ...roots])];
+}
+
+/**
+ * The repository the agent works in: the one its shell is in, or the project's when the shell is
+ * outside every repository. Fails, and so blocks the call, when git cannot say.
+ */
+export function agentRoot(input: HookInput): string | null {
+  const project = process.env.CLAUDE_PROJECT_DIR;
+  return rootOf(input.cwd) ?? (project ? rootOf(project) : null);
 }
 
 /** Whether the call does nothing but write `file`: how an agent repairs a broken rule file. */

@@ -269,6 +269,7 @@ function parseRule(raw: unknown, index: number): Rule {
   const kind = str(r, 'kind', where) as RuleKind;
   if (!RULE_KINDS.includes(kind)) fail(where, `unknown kind "${kind}" (known: ${RULE_KINDS.join(', ')})`);
   const id = str(r, 'id', where);
+  if (/\p{Cc}/u.test(id)) fail(where, '"id" must be one line of plain text');
   const at = `${where} (${id})`;
   const allowed = new Set([...BASE_KEYS, ...KIND_KEYS[kind]]);
   for (const key of Object.keys(r)) {

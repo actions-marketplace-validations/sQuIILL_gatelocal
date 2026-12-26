@@ -32,7 +32,7 @@ import { backtest, backtestSummary, backtestTsv } from './backtest.js';
 import { applyBaseline, buildBaseline, formatBaseline, loadBaseline } from './baseline.js';
 import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
-import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges, mergeBase } from './diff.js';
+import { commitChanges, isIgnored, listFiles, rangeChanges, isRepository, repoRoot, showFile, stagedChanges, mergeBase } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, ruleStats, summarize, weeklyStats, type Verdict } from './log.js';
 import { falseShare, nextStep } from './readiness.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
@@ -40,7 +40,7 @@ import { runRules } from './rules/index.js';
 import { ruleVersion } from './rules/types.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
-import { runHook, writesOnly, type HookInput, type HookMode, callRoots, mergeResults, type HookResult } from './hook.js';
+import { runHook, writesOnly, type HookInput, type HookMode, agentRoot, callRoots, mergeResults, type HookResult } from './hook.js';
 import { setupHooks } from './setup.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
@@ -111,6 +111,11 @@ function main(argv: string[]): number {
   const repo = resolve(values.repo as string);
   const near = resolve(repo, 'gatelocal.yml');
     const configPath = resolve(values.config ?? (existsSync(near) ? near : resolve(topFolder(repo), 'gatelocal.yml')));
+
+  if (['check', 'coverage', 'weaken', 'baseline', 'backtest'].includes(command) && !isRepository(repo)) {
+    console.error(`${command}: ${repo} is not a git repository`);
+    return 2;
+  }
 
   switch (command) {
     case 'check': {
@@ -275,6 +280,11 @@ function main(argv: string[]): number {
         }
       }
       const repos = (rest.length > 0 ? rest : ['.']).map((dir) => topFolder(resolve(dir)));
+      const other = repos.find((dir) => !isRepository(dir));
+      if (other !== undefined) {
+        console.error(`report: ${other} is not a git repository`);
+        return 2;
+      }
       const rows = repos.map((dir) => ({ repo: dir, summary: summarize(readLog(logPath(dir)), since) }));
       console.log(formatSummaries(rows));
       return 0;
@@ -324,7 +334,7 @@ function runHookCommand(input: HookInput, mode: HookMode, agent: Agent, explicit
     const hookConfig = explicit ?? resolve(root, 'gatelocal.yml');
     if (explicit === null && !existsSync(hookConfig)) {
       // After a call, a missing rule file means the command itself removed it or left the project.
-      if (after || root !== repoRoot(input.cwd)) continue;
+      if (after || root !== agentRoot(input)) continue;
       // Shadow mode blocks nothing, also not on a branch that has no rule file yet.
       if (mode === 'shadow') {
         console.error(`gatelocal: no rule file at ${hookConfig}; nothing checked`);

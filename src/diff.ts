@@ -383,6 +383,7 @@ export function showFile(repo: string, ref: string, path: string, followed = 0):
       : posix.normalize(posix.join(posix.dirname(path), to));
     if (inside !== '..' && !inside.startsWith('../') && !isAbsolute(inside)) return showFile(repo, ref, inside, followed + 1);
     // Outside the repository there is no history: both sides read the file as it is now.
+    if (process.env.CI) return null; // a pull request's link could quote a file of the runner
     return statSync(full, { throwIfNoEntry: false })?.isFile() ? readFileSync(full, 'utf8') : null;
   }
   try {
@@ -407,6 +408,16 @@ export function isIgnored(repo: string, path: string): boolean {
 }
 
 /** Path of the repository's top folder. */
+/** Whether `dir` is in a git repository, with or without a working tree. */
+export function isRepository(dir: string): boolean {
+  try {
+    git(dir, ['rev-parse', '--git-dir']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function repoRoot(repo: string): string {
   return git(repo, ['rev-parse', '--show-toplevel']).trim();
 }

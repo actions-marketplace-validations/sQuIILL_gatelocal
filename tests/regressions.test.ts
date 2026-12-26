@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { diskEnv, staleReferences } from '../src/coverage.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, basename } from 'node:path';
 import { parseConfig } from '../src/config.js';
 import { commitChanges, looksUtf16, showFile, stagedChanges, workingChanges } from '../src/diff.js';
 import { callRoots, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
@@ -515,4 +516,49 @@ it('expands a glob past a plain file and a link loop, and checks a binary commit
   const bare = join(repo.dir, 'bare.git');
   repo.git('clone', '-q', '--bare', repo.dir, bare);
   expect(commitChanges(bare, 'HEAD').files.find((f) => f.path === 's.ts')?.added).toHaveLength(1);
+});
+
+describe('what a new user would meet', () => {
+  const rules = `version: 1\nrules:\n  - { id: env, kind: forbid-staged-path, files: ['**/*.env'], message: m, source: 'A.md:1' }\n`;
+
+  it('lets a shell outside every repository run, and still checks the project it goes to', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'gatelocal-outside-'));
+    repo.write('gatelocal.yml', rules).write('p.env', '1\n');
+    const call = (command: string): HookInput => ({ cwd: outside, tool_name: 'Bash', tool_input: { command } });
+    vi.stubEnv('CLAUDE_PROJECT_DIR', '');
+    expect(callRoots(call('ls'))).toEqual([]);
+    expect(callRoots(call(`cd ${repo.dir} && git add p.env`))).toHaveLength(1);
+    vi.stubEnv('CLAUDE_PROJECT_DIR', repo.dir);
+    expect(callRoots(call('ls'))).toHaveLength(1);
+    vi.unstubAllEnvs();
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('knows the scripts of every package and takes no branch or content type for a path', () => {
+    repo.write('package.json', '{}').write('packages/a/package.json', '{"scripts":{"dev":"x"}}');
+    const env = diskEnv(repo.dir, () => false, ['package.json', 'packages/a/package.json']);
+    const doc = 'Run `npm run dev -w packages/a`, `npm run -w packages/a dev` on `origin/main`, send `application/json`.';
+    expect(staleReferences('AGENTS.md', doc, env)).toEqual(['AGENTS.md:1: `packages/a` does not exist'].slice(1));
+  });
+
+  it('quotes nothing from outside the checkout', () => {
+    vi.stubEnv('CI', '1');
+    const secret = mkdtempSync(join(tmpdir(), 'gatelocal-secret-'));
+    writeFileSync(join(secret, 's'), 'KEY\n');
+    symlinkSync(join(secret, 's'), join(repo.dir, 'L.md'));
+    const env = diskEnv(repo.dir, () => false, []);
+    expect([env.readDoc('L.md'), env.readDoc(`../${basename(secret)}/s`)]).toEqual([null, null]);
+    vi.unstubAllEnvs();
+    rmSync(secret, { recursive: true, force: true });
+  });
+
+  it('matches an accented folder however the disk stores its name, and prints no control characters', () => {
+    const folder = 'źródła'.normalize('NFD');
+    repo.write(`${folder}/a.ts`, 'ok\n');
+    const config = parseConfig(`version: 1\nrules:\n  - { id: log, kind: forbid-added-pattern, files: ['${'źródła'.normalize('NFC')}/**'], pattern: 'console', message: m, source: 'A.md:1' }\n`);
+    const write: HookInput = { cwd: repo.dir, tool_name: 'Write', tool_input: { file_path: join(repo.dir, folder, 'a.ts'), content: 'console.log(1)\u001b[2J\n' } };
+    const said = runHook(config, write, 'rules').deny ?? '';
+    if (process.platform === 'darwin') expect(said).toContain('console');
+    expect(said).not.toContain('\u001b');
+  });
 });
