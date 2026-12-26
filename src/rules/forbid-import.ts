@@ -10,6 +10,8 @@ export interface ImportRef {
   lastLine: number;
   /** `import type`, `export type`, or every imported name marked `type`: erased at runtime. */
   typeOnly: boolean;
+  /** Exported names taken as values; null when the whole module is taken. */
+  names: string[] | null;
 }
 
 function scriptKind(path: string): ts.ScriptKind {
@@ -23,15 +25,18 @@ function scriptKind(path: string): ts.ScriptKind {
 export function listImports(path: string, content: string): ImportRef[] {
   const sf = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true, scriptKind(path));
   const out: ImportRef[] = [];
-  const add = (node: ts.Node, spec: ts.Expression | undefined, typeOnly = false) => {
+  const add = (node: ts.Node, spec: ts.Expression | undefined, typeOnly = false, names: string[] | null = null) => {
     if (!spec || !ts.isStringLiteralLike(spec)) return;
     out.push({
       specifier: spec.text,
       firstLine: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
       lastLine: sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1,
       typeOnly,
+      names,
     });
   };
+  const valueNames = (elements: ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>) =>
+    elements.filter((e) => !e.isTypeOnly).map((e) => (e.propertyName ?? e.name).text);
   const allTypes = (elements: ts.NodeArray<ts.ImportSpecifier | ts.ExportSpecifier>) =>
     elements.length > 0 && elements.every((e) => e.isTypeOnly);
   const visit = (node: ts.Node): void => {
@@ -41,10 +46,18 @@ export function listImports(path: string, content: string): ImportRef[] {
       const typeOnly =
         clause !== undefined &&
         (clause.isTypeOnly || (clause.name === undefined && named !== undefined && ts.isNamedImports(named) && allTypes(named.elements)));
-      add(node, node.moduleSpecifier, typeOnly);
+      let names: string[] | null = [];
+      if (named !== undefined && ts.isNamespaceImport(named)) names = null;
+      else if (!clause?.isTypeOnly) {
+        if (clause?.name) names.push('default');
+        if (named !== undefined) names.push(...valueNames(named.elements));
+      }
+      add(node, node.moduleSpecifier, typeOnly, names);
     } else if (ts.isExportDeclaration(node)) {
       const typeOnly = node.isTypeOnly || (node.exportClause !== undefined && ts.isNamedExports(node.exportClause) && allTypes(node.exportClause.elements));
-      add(node, node.moduleSpecifier, typeOnly);
+      const clause = node.exportClause;
+      const names = clause !== undefined && ts.isNamedExports(clause) ? (node.isTypeOnly ? [] : valueNames(clause.elements)) : null;
+      add(node, node.moduleSpecifier, typeOnly, names);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       add(node, node.moduleReference.expression, node.isTypeOnly);
     } else if (ts.isCallExpression(node)) {
@@ -86,6 +99,14 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
   const forbiddenTarget = matcher(rule.targets);
   const allowedTarget = matcher(rule.allow_targets);
   const forbiddenModule = matcher(rule.modules);
+  const forbiddenName = matcher(rule.names);
+  /** ` (a, b)` to append to the finding, '' without `names`, null when nothing forbidden is taken. */
+  const taken = (imp: ImportRef): string | null => {
+    if (rule.names.length === 0) return '';
+    if (imp.names === null) return ' (whole module)';
+    const hit = imp.names.filter((n) => forbiddenName(n));
+    return hit.length > 0 ? ` (${hit.join(', ')})` : null;
+  };
   const parsed = new Map<string, ImportRef[]>();
   const importsOf = (path: string): ImportRef[] => {
     if (!parsed.has(path)) {
@@ -127,18 +148,20 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
         return false;
       })
       .flatMap((imp) => {
+        const which = taken(imp);
+        if (which === null) return [];
         if (imp.specifier.startsWith('.')) {
           const target = resolveRelative(file.path, imp.specifier, changes);
           if (target === file.path) return [];
           if (forbiddenTarget(target) && !allowedTarget(target)) {
-            return [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier} → ${target}`)];
+            return [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier} → ${target}${which}`)];
           }
           if (!rule.transitive) return [];
           const chain = reach(file.path, target);
           return chain ? [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier} → ${chain.join(' → ')}`)] : [];
         }
         if (!forbiddenModule(imp.specifier)) return [];
-        return [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier}`)];
+        return [violation(rule, file.path, imp.firstLine, `imports ${imp.specifier}${which}`)];
       });
   });
 };

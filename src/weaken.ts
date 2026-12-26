@@ -54,6 +54,14 @@ function compareRule(before: Rule, after: Rule): string[] {
     const added = removed(listKey(after, key), listKey(before, key));
     if (added.length > 0) out.push(`"${key}" gained ${added.join(', ')}`);
   }
+  // `names` is a filter: no list flags every import, so adding one lets more through.
+  const namesBefore = listKey(before, 'names');
+  const namesAfter = listKey(after, 'names');
+  if (namesAfter.length > 0) {
+    const gone = removed(namesBefore, namesAfter);
+    if (namesBefore.length === 0) out.push(`"names" added: ${namesAfter.join(', ')}`);
+    else if (gone.length > 0) out.push(`"names" lost ${gone.join(', ')}`);
+  }
   for (const key of REGEX_KEYS) {
     const a = regexKey(before, key);
     const b = regexKey(after, key);

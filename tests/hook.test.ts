@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { hookOutput, parseHookInput } from '../src/agents.js';
 import { parseConfig } from '../src/config.js';
+import { applyChunks, parsePatch } from '../src/patch.js';
 import { addedBetween, runHook, stagedByCommand, type HookInput } from '../src/hook.js';
 import { logPath, readLog } from '../src/log.js';
 import { TempRepo } from './helpers.js';
@@ -66,7 +68,7 @@ describe('addedBetween', () => {
 describe('hook', () => {
   it('shadow mode logs a finding of an Edit and prints nothing', () => {
     const result = runHook(config(), input('Edit', { file_path: join(repo.dir, 'src/plugins/a.ts'), old_string: 'export const a = 1;', new_string: "import { b } from './b.js';\nexport const a = b;" }), 'shadow');
-    expect(result.output).toBeNull();
+    expect(hookOutput(result, 'claude')).toBeNull();
     expect(result.findings).toEqual([expect.objectContaining({ rule: 'plugins-isolated', line: 1, detail: 'imports ./b.js → src/plugins/b.ts' })]);
     const logged = readLog(logPath(repo.dir)).filter((e) => e.type === 'finding');
     expect(logged).toEqual([expect.objectContaining({ ref: 'hook:Edit', rule: 'plugins-isolated' })]);
@@ -74,7 +76,7 @@ describe('hook', () => {
 
   it('rules mode denies on an enforce finding and adds context on a warn finding', () => {
     const deny = runHook(config(), input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), 'rules');
-    expect(deny.output).toEqual({
+    expect(hookOutput(deny, 'claude')).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
@@ -82,7 +84,7 @@ describe('hook', () => {
       },
     });
     const warn = runHook(config(), input('Write', { file_path: join(repo.dir, 'ui/a.tsx'), content: '<a className="bg-red-500" />\n' }), 'rules');
-    expect(warn.output).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('[no-red]') } });
+    expect(hookOutput(warn, 'claude')).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: expect.stringContaining('[no-red]') } });
   });
 
   it('does not run file-level rules on edits', () => {
@@ -103,13 +105,13 @@ describe('hook', () => {
     expect(viaHook.findings.map((v) => v.detail)).toEqual(['modified var/x.db']);
     const result = runHook(config(), input('Bash', { command: 'git add .' }), 'rules');
     expect(result.findings.map((v) => v.detail).sort()).toEqual(['added var/new.db', 'modified var/x.db']);
-    expect(result.output).toEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
+    expect(hookOutput(result, 'claude')).toEqual(expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) }));
   });
 
   it('ignores other tools, other events and files outside the repository', () => {
-    expect(runHook(config(), input('Read', { file_path: join(repo.dir, 'src/plugins/a.ts') }), 'rules').output).toBeNull();
-    expect(runHook(config(), { ...input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), hook_event_name: 'PostToolUse' }, 'rules').output).toBeNull();
-    expect(runHook(config(), input('Write', { file_path: '/tmp/elsewhere/src/plugins/c.ts', content: "import { b } from './b.js';\n" }), 'rules').output).toBeNull();
+    expect(hookOutput(runHook(config(), input('Read', { file_path: join(repo.dir, 'src/plugins/a.ts') }), 'rules'), 'claude')).toBeNull();
+    expect(hookOutput(runHook(config(), { ...input('Write', { file_path: join(repo.dir, 'src/plugins/c.ts'), content: "import { b } from './b.js';\n" }), hook_event_name: 'PostToolUse' }, 'rules'), 'claude')).toBeNull();
+    expect(hookOutput(runHook(config(), input('Write', { file_path: '/tmp/elsewhere/src/plugins/c.ts', content: "import { b } from './b.js';\n" }), 'rules'), 'claude')).toBeNull();
   });
 });
 
@@ -134,5 +136,95 @@ describe('hook CLI', () => {
     const broken = run(JSON.stringify(input('Bash', { command: 'git add .' })));
     expect(broken.status).toBe(2);
     expect(broken.stderr).toContain('"rules" must be a non-empty list');
+  });
+});
+
+const patch = (...body: string[]) => ['*** Begin Patch', ...body, '*** End Patch'].join('\n');
+
+describe('apply_patch (Codex)', () => {
+  it('applies hunks as Codex does: context line, loose whitespace and punctuation, additions at the end', () => {
+    const [op] = parsePatch(patch('*** Update File: a.ts', '@@ function two() {', '-  return 1;', '+  return 2;'));
+    if (op.op !== 'update') throw new Error('not an update');
+    const before = 'function one() {\n  return 1;\n}\nfunction two() {\n  return 1;  \n}\n';
+    expect(applyChunks(before, op.chunks, 'a.ts')).toBe('function one() {\n  return 1;\n}\nfunction two() {\n  return 2;\n}\n');
+    expect(applyChunks('say(“hi”)\n', [{ context: null, oldLines: ['say("hi")'], newLines: ['say("yo")'], endOfFile: false }], 'a.ts')).toBe('say("yo")\n');
+    expect(applyChunks('a\nb\n', [{ context: 'a', oldLines: [], newLines: ['c'], endOfFile: false }], 'a.ts')).toBe('a\nb\nc\n');
+  });
+
+  it('flags added, updated and moved files with their line numbers', () => {
+    const text = patch(
+      '*** Add File: src/plugins/c.ts',
+      "+import { b } from './b.js';",
+      '*** Update File: src/plugins/a.ts',
+      ' export const a = 1;',
+      "+import { b } from './b.js';",
+      '*** Delete File: var/x.db'
+    );
+    const result = runHook(config(), input('apply_patch', { command: text }), 'rules');
+    expect(result.findings.map((v) => [v.rule, v.path, v.line])).toEqual([
+      ['plugins-isolated', 'src/plugins/c.ts', 1],
+      ['plugins-isolated', 'src/plugins/a.ts', 2],
+    ]);
+    const moved = runHook(config(), input('apply_patch', { command: patch('*** Update File: src/plugins/a.ts', '*** Move to: src/plugins/d.ts', '+// bg', "+import { b } from './b.js';") }), 'rules');
+    expect(moved.findings.map((v) => [v.path, v.line])).toEqual([['src/plugins/d.ts', 3]]);
+  });
+
+  it('throws on a patch it cannot read or that does not fit the file', () => {
+    expect(() => parsePatch('echo hi')).toThrow('Begin Patch');
+    expect(() => parsePatch(patch('*** Rename File: a'))).toThrow('unknown line');
+    const missing = input('apply_patch', { command: patch('*** Update File: src/plugins/a.ts', '-not there', '+x') });
+    expect(() => runHook(config(), missing, 'rules')).toThrow('not found');
+  });
+});
+
+describe('Cursor', () => {
+  const event = (fields: object) =>
+    JSON.stringify({ hook_event_name: 'preToolUse', workspace_roots: [repo.dir], conversation_id: 'c', ...fields });
+  const run = (text: string) => runHook(config(), parseHookInput(text, 'cursor'), 'rules');
+
+  it('checks a Write and answers in the form Cursor reads', () => {
+    const write = event({ tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/plugins/a.ts'), content: "import { b } from './b.js';\n" } });
+    expect(hookOutput(run(write), 'cursor')).toEqual({
+      permission: 'deny',
+      user_message: expect.stringContaining('[plugins-isolated]'),
+      agent_message: expect.stringContaining('[plugins-isolated]'),
+    });
+    expect(hookOutput(run(event({ tool_name: 'Read', tool_input: { file_path: 'x' } })), 'cursor')).toEqual({ permission: 'allow' });
+  });
+
+  it('checks a shell command sent with an empty cwd, from either event', () => {
+    repo.write('var/y.db', 'db');
+    const shell = event({ tool_name: 'Shell', tool_input: { command: 'git add var/y.db', cwd: '' } });
+    const before = event({ hook_event_name: 'beforeShellExecution', command: 'git add var/y.db', cwd: '' });
+    for (const text of [shell, before]) expect(run(text).findings.map((v) => v.rule)).toEqual(['no-db']);
+  });
+
+  it('reads its own event when it runs a Claude Code hook', () => {
+    const write = event({ cursor_version: '2026.12.23', tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/plugins/a.ts'), content: 'export const a = 2;\n' } });
+    expect(parseHookInput(write)).toEqual(parseHookInput(write, 'cursor'));
+  });
+
+  it('throws on an event it does not handle', () => {
+    expect(() => parseHookInput(event({ hook_event_name: 'afterFileEdit' }), 'cursor')).toThrow('afterFileEdit');
+  });
+
+  it('runs through the CLI', () => {
+    const cli = resolve('bin/gatelocal.mjs');
+    const text = event({ tool_name: 'Write', tool_input: { file_path: join(repo.dir, 'src/plugins/a.ts'), content: "import { b } from './b.js';\n" } });
+    const out = spawnSync(process.execPath, [cli, 'hook', '--agent', 'cursor', '--mode', 'rules'], { input: text, encoding: 'utf8' });
+    expect(out.status).toBe(0);
+    expect(JSON.parse(out.stdout)).toMatchObject({ permission: 'deny' });
+    expect(spawnSync(process.execPath, [cli, 'hook', '--agent', 'vim'], { input: text }).status).toBe(2);
+  });
+});
+
+describe('new files and relative paths', () => {
+  const bad = "import { b } from './b.js';\n";
+
+  it('checks a new file written as an edit of nothing, and a path relative to the folder of the call', () => {
+    const made = input('MultiEdit', { file_path: join(repo.dir, 'src/plugins/new.ts'), edits: [{ old_string: '', new_string: bad }] });
+    expect(runHook(config(), made, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/new.ts']);
+    const nested = { ...input('Write', { file_path: 'plugins/c.ts', content: bad }), cwd: join(repo.dir, 'src') };
+    expect(runHook(config(), nested, 'rules').findings.map((v) => v.path)).toEqual(['src/plugins/c.ts']);
   });
 });

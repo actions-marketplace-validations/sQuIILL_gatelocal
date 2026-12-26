@@ -11,8 +11,9 @@
  *   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
  *   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
  *   gatelocal weaken --base REF [--repo DIR] [--config FILE]
- *   gatelocal hook [--config FILE] [--mode shadow|rules]
- *       Reads a Claude Code PreToolUse event on stdin and checks the tool call.
+ *   gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
+ *       Reads a coding agent's "before tool" event on stdin and checks the tool call. NAME is
+ *       claude (default), codex or cursor.
  *   gatelocal mark <id> hit|false [--repo DIR]
  *   gatelocal stats [--repo DIR]
  *   gatelocal report [DIR...] [--since DATE]
@@ -28,12 +29,13 @@ import { backtest, backtestSummary, backtestTsv } from './backtest.js';
 import { applyBaseline, buildBaseline, formatBaseline, loadBaseline } from './baseline.js';
 import { loadConfig, type Config } from './config.js';
 import { coverage, diskEnv, formatCoverage, hasUncovered, parseBaseConfig } from './coverage.js';
-import { commitChanges, isIgnored, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
+import { commitChanges, isIgnored, listFiles, rangeChanges, repoRoot, showFile, stagedChanges } from './diff.js';
 import { logPath, readLog, recordMark, recordRun, summarize, weeklyStats, type Verdict } from './log.js';
 import { formatGithub, formatReport, formatSarif, formatSummaries } from './report.js';
 import { runRules } from './rules/index.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
-import { parseHookInput, runHook, type HookMode } from './hook.js';
+import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
+import { runHook, type HookMode } from './hook.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
 const USAGE = `Usage:
@@ -43,7 +45,7 @@ const USAGE = `Usage:
   gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
   gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
   gatelocal weaken --base REF [--repo DIR] [--config FILE]
-  gatelocal hook [--config FILE] [--mode shadow|rules]
+  gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
   gatelocal mark <id> hit|false [--repo DIR]
   gatelocal stats [--repo DIR]
   gatelocal report [DIR...] [--since DATE]
@@ -64,6 +66,7 @@ function main(argv: string[]): number {
       baseline: { type: 'string' },
       strict: { type: 'boolean', default: false },
       mode: { type: 'string', default: 'shadow' },
+      agent: { type: 'string', default: 'claude' },
       since: { type: 'string' },
       out: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
@@ -126,7 +129,7 @@ function main(argv: string[]): number {
         const baseConfig = rel === null ? config : parseBaseConfig(showFile(root, ref, rel), `${ref}:${rel}`);
         if (baseConfig) base = { config: baseConfig, readDoc: (doc) => showFile(root, ref, doc) };
       }
-      const result = coverage(config, diskEnv(root, (path) => isIgnored(root, path)), base);
+      const result = coverage(config, diskEnv(root, (path) => isIgnored(root, path), listFiles(root)), base);
       console.log(formatCoverage(result));
       const strictFail = values.strict && (hasUncovered(result) || result.stale.length > 0);
       return result.problems.length > 0 || result.drift.length > 0 || strictFail ? 1 : 0;
@@ -142,11 +145,13 @@ function main(argv: string[]): number {
     case 'hook': {
       const mode = values.mode as HookMode;
       if (mode !== 'shadow' && mode !== 'rules') return usage(`hook: --mode must be shadow or rules, not "${mode}"`);
-      const input = parseHookInput(readFileSync(0, 'utf8'));
+      const agent = values.agent as Agent;
+      if (!AGENTS.includes(agent)) return usage(`hook: --agent must be one of ${AGENTS.join(', ')}, not "${agent}"`);
+      const input = parseHookInput(readFileSync(0, 'utf8'), agent);
       // The rule file defaults to gatelocal.yml at the root of the repository the agent works in.
       const hookConfig = values.config ? configPath : resolve(repoRoot(input.cwd), 'gatelocal.yml');
-      const result = runHook(loadCheckedConfig(hookConfig), input, mode);
-      if (result.output) console.log(JSON.stringify(result.output));
+      const output = hookOutput(runHook(loadCheckedConfig(hookConfig), input, mode), agent);
+      if (output) console.log(JSON.stringify(output));
       return 0;
     }
     case 'weaken': {

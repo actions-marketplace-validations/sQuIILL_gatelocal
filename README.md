@@ -30,7 +30,7 @@ every commit against it, on your machine:
   would have caught; `mark` and `stats` track how many findings were real.
 - **Rules that test themselves.** Each rule can carry examples it must flag or allow; a rule file
   whose examples fail is rejected. `coverage` lists the instructions no rule checks yet.
-- **Also before the agent acts.** `hook` checks a Claude Code tool call (an edit, a `git add`)
+- **Also before the agent acts.** `hook` checks a coding agent's tool call (an edit, a `git add`)
   with the same rules, first only logging what it would have blocked.
 
 Status: early (0.4.0).
@@ -81,7 +81,7 @@ gatelocal test [--config FILE]
 gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
 gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
 gatelocal weaken --base REF [--repo DIR] [--config FILE]
-gatelocal hook [--config FILE] [--mode shadow|rules]
+gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
 gatelocal mark <id> hit|false [--repo DIR]
 gatelocal stats [--repo DIR]
 gatelocal report [DIR...] [--since DATE]
@@ -97,12 +97,19 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   baseline already lists.
 - `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other
   command runs them too and stops with exit code 2 when one fails.
-- `coverage` reads the documents the rules cite, splits them into sentences and lists the
-  instructions (sentences with never, always, must, required, only, every, do not or don't) that
-  no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
+- `coverage` reads the documents the rules cite, and the rule files of coding agents that no
+  rule cites yet: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `QWEN.md`, `WARP.md`,
+  `.github/copilot-instructions.md`, `.cursor/rules/`, `.windsurfrules`, `.clinerules`,
+  `.kiro/steering/`, `.junie/`, `CONVENTIONS.md` and others, listed in
+  [`src/ruledocs.ts`](src/ruledocs.ts) (git-ignored files and copies of a file already listed
+  are skipped). It splits them into sentences and lists the
+  instructions (sentences with never, always, must, required, only, every, do not or don't, or
+  the Polish nigdy, zawsze, tylko, musi, trzeba, wymaga, każdy, nie wolno, zabronione, zakaz,
+  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
   paragraph does not cover the paragraph's other sentences. It also lists backticked paths with a
   `/` and `npm run` scripts the documents name that do not exist (git-ignored paths and patterns
-  are skipped). It exits with 1 on a citation that points at nothing (missing file, line past the
+  are skipped; a path may start with the repository folder's name; a path without an extension also matches a source file such as `.ts` or `.mjs`, and
+  `npm run name:<placeholder>` needs at least one script starting with `name:`). It exits with 1 on a citation that points at nothing (missing file, line past the
   end, blank line), with `--base REF` also when a rule's cited text differs from REF's (the
   document changed or its lines moved), and with `--strict` also on any instruction not decided
   yet or any missing path or script. A rule file kept outside the repository is compared with
@@ -111,10 +118,11 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   (default `HEAD`) in `gatelocal.baseline.json` (or `--out`). Only line-level findings are
   recorded: a tracked file at a forbidden path does not excuse staging it again.
 - `hook` checks a coding agent's tool call before it runs; see
-  [As an agent hook](#as-an-agent-hook-claude-code).
+  [As an agent hook](#as-an-agent-hook).
 - `weaken` compares the rule file with its version at `REF` and exits with 1 when a rule was
   removed, got a lower `level`, lost globs from `files`, `targets`, `modules`, `companions` or
-  `on`, gained exemptions in `allow` or `allow_targets`, or lost `expect: fail` examples. A
+  `on`, gained a `names` filter or lost entries from it, gained exemptions in `allow` or
+  `allow_targets`, or lost `expect: fail` examples. A
   changed regex or kind is listed for review. A weakening is accepted when the rule's `reason`
   changed in the same edit.
 - `mark` records whether a finding was a real problem (`hit`) or a false alarm (`false`).
@@ -168,7 +176,8 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
 /plugin install gatelocal@gatelocal
 ```
 
-- `/gatelocal:draft-rules` reads the project's `AGENTS.md` or `CLAUDE.md`, sorts its
+- `/gatelocal:draft-rules` reads the project's `AGENTS.md`, `CLAUDE.md` and other agents' rule
+  files, sorts their
   instructions into checkable ones and prose, and writes `gatelocal.yml` with you: each rule
   with its `source` line, examples, and `level: shadow`. It runs `test`, `coverage` and
   `backtest` before handing over. You decide which rules stay and how strict they are.
@@ -184,11 +193,24 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
 To block calls (`--mode rules`), register the hook in the project instead, as in the next
 section, and disable the plugin's hook for that project so calls are not logged twice.
 
-## As an agent hook (Claude Code)
+## As an agent hook
 
 A pre-commit hook sees a change only when it is committed. `gatelocal hook` sees it when the
-agent makes it: Claude Code runs it before each `Write`, `Edit` or `Bash` call and passes the call
-on stdin. Register it in the repository's `.claude/settings.json`:
+agent makes it: the agent runs it before a tool call and passes the call on stdin.
+
+| Agent | `--agent` | Tried in the agent | `warn` reaches the agent |
+| --- | --- | --- | --- |
+| Claude Code | `claude` (default) | yes, a denied `Write` | yes |
+| Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
+| Codex | `codex` | yes, a denied `apply_patch` (0.180.0 alpha) | per its documentation |
+
+Codex can write files with shell commands instead of `apply_patch`, and those writes are not
+checked before they happen (see below). With any other agent, use the pre-commit hook
+and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
+
+### Claude Code
+
+`.claude/settings.json`:
 
 ```json
 {
@@ -197,12 +219,7 @@ on stdin. Register it in the repository's `.claude/settings.json`:
       {
         "matcher": "Write|Edit|Bash",
         "hooks": [
-          {
-            "type": "command",
-            "command": "./node_modules/.bin/gatelocal hook --mode shadow",
-            "timeout": 30,
-            "onFailure": "block"
-          }
+          { "type": "command", "command": "./node_modules/.bin/gatelocal hook --mode shadow", "timeout": 30, "onFailure": "block" }
         ]
       }
     ]
@@ -210,19 +227,56 @@ on stdin. Register it in the repository's `.claude/settings.json`:
 }
 ```
 
+### Cursor
+
+`.cursor/hooks.json`. A denied write does not happen and the agent reads the reason; Cursor
+passes a message to the agent only with a denial.
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "command": "./node_modules/.bin/gatelocal hook --agent cursor --mode shadow", "matcher": "Shell|Write", "failClosed": true, "timeout": 30 }
+    ]
+  }
+}
+```
+
+### Codex
+
+`.codex/hooks.json`. Trust the project and approve the hook with `/hooks` in Codex; Codex skips
+a hook nobody approved.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash|apply_patch", "hooks": [{ "type": "command", "command": "./node_modules/.bin/gatelocal hook --agent codex --mode shadow", "timeout": 30 }] }
+    ]
+  }
+}
+```
+
+Cursor also runs the hooks registered in `.claude/settings.json`, so a project that has the
+Claude Code hook above is checked in Cursor too, and needs no second hook for it.
+
+### What the hook checks
+
 - An edit or a written file is checked with the line rules (`forbid-import`,
   `forbid-added-pattern`, `require-alongside`) on the lines it brings in. File-level rules do not
   run: writing a file is not committing it, and one edit never carries its companions.
-- A `Bash` call with `git add` (paths, `.`, `-A`, `-u`) or `git commit -a` is checked with
+- A shell call with `git add` (paths, `.`, `-A`, `-u`) or `git commit -a` is checked with
   `forbid-staged-path` on the files it would stage. `git -C DIR` and globs are not followed.
+- A file written by a shell command (`>`, `tee`, `sed -i`, a script) is not checked before it is
+  written, and some agents write files that way. The pre-commit hook and CI still check it.
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,
-  `warn` lets it run and adds the reason to the agent's context, `shadow` only logs.
-- A broken rule file or unreadable input exits with 2, which Claude Code treats as a block;
-  `onFailure: "block"` (Claude Code 2.1.295 or later) does the same for a crash or a timeout.
-  Each call starts Node.js and
-  `tsx`, about 0.5 s on an M-series Mac.
+  `warn` lets it run and adds the reason to the agent's context (not in Cursor), `shadow` only logs.
+- A broken rule file or unreadable input exits with 2, which all three treat as a block.
+  `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
+  for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
 - The rule file defaults to `gatelocal.yml` at the root of the repository the agent works in.
 
 ## In CI
@@ -310,7 +364,7 @@ prose:
 
 | Kind | Flags | Extra keys |
 | --- | --- | --- |
-| `forbid-import` | An added import, re-export, `import()` or `require()` that resolves to a forbidden repo path or module | `targets` (repo path globs), `modules` (specifier globs), `allow_targets`, `ignore_type_only` (skip `import type` and imports of only types, which vanish at runtime), `transitive` (also flag an import of an allowed repo module that reaches a forbidden one through its own relative imports; the finding shows the chain) |
+| `forbid-import` | An added import, re-export, `import()` or `require()` that resolves to a forbidden repo path or module | `targets` (repo path globs), `modules` (specifier globs), `allow_targets`, `ignore_type_only` (skip `import type` and imports of only types, which vanish at runtime), `names` (only flag imports that take a value with a matching name, such as `run*`, or the whole module; not with `transitive`), `transitive` (also flag an import of an allowed repo module that reaches a forbidden one through its own relative imports; the finding shows the chain) |
 | `forbid-added-pattern` | An added line matching a regex | `pattern`, `flags` |
 | `forbid-staged-path` | A file at a forbidden path whose change status is in `on`; by default every status except `deleted`, so deleting it is allowed | `on` (`added`, `modified`, `deleted`, `renamed`, `copied`, `type_changed`), e.g. `[modified, deleted, renamed]` for append-only migrations |
 | `require-companion` | A changed file without a matching change in each companion glob; `{stem}` is the file name without extension | `companions` |
@@ -382,7 +436,8 @@ optional `npm run eval:packs` script clones public repositories from GitHub.
 ### Which coding agents does it work with?
 
 All of them, because it checks git commits, not the agent. It does not matter whether a change
-came from Claude Code, Codex, Cursor, Copilot or a person.
+came from Claude Code, Codex, Cursor, Copilot or a person. Claude Code, Codex and Cursor can
+also check a change before it is made, see [As an agent hook](#as-an-agent-hook).
 
 ### How is it different from ESLint or another linter?
 

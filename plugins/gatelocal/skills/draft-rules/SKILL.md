@@ -1,7 +1,7 @@
 ---
 name: draft-rules
-description: Draft or extend gatelocal.yml from the rules a repository wrote in AGENTS.md or CLAUDE.md, so commits and agent edits are checked against them. Use when the user wants to enforce their AGENTS.md or CLAUDE.md, set up GateLocal, or add a rule to gatelocal.yml.
-argument-hint: "[document, default AGENTS.md or CLAUDE.md]"
+description: Draft or extend gatelocal.yml from the rules a repository wrote in AGENTS.md, CLAUDE.md or other agents' rule files (Cursor, Copilot, Gemini, Windsurf, Cline), so commits and agent edits are checked against them. Use when the user wants to enforce their AGENTS.md or CLAUDE.md, set up GateLocal, or add a rule to gatelocal.yml.
+argument-hint: "[document, default every agent rule file in the repository]"
 ---
 
 # Draft GateLocal rules from the repository's own instructions
@@ -14,8 +14,13 @@ Reference for rule kinds and keys: https://github.com/sQuIILL/gatelocal#rule-fil
 
 ## 1. Prepare
 
-1. Find the document: `$ARGUMENTS` if given, else `AGENTS.md`, else `CLAUDE.md` at the repository
-   root. If none exists, say so and stop.
+1. Find the documents: `$ARGUMENTS` if given, else every one of these that git does not ignore:
+   `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `GEMINI.md` (in any folder), `.claude/rules/`,
+   `.cursor/rules/*.mdc`, `.cursorrules`, `.github/copilot-instructions.md`,
+   `.github/instructions/`, `.windsurfrules`, `.windsurf/rules/`, `.clinerules`, `.cline/rules/`,
+   and the other files `gatelocal coverage` lists once `gatelocal.yml` exists.
+   If none exists, say so and stop. A rule stated in several files gets one rule that cites one
+   of them; list the other lines in its `source` too.
 2. Check that GateLocal is installed in the project (`node_modules/.bin/gatelocal`). If not,
    ask the user before running `npm install --save-dev gatelocal` (a non-Node project can use
    `npm install -g gatelocal` instead). Run it as `npx gatelocal ...` from here on.
@@ -24,7 +29,7 @@ Reference for rule kinds and keys: https://github.com/sQuIILL/gatelocal#rule-fil
 
 ## 2. Sort the instructions
 
-Read the document with line numbers. For every instruction (never, always, must, only, do not):
+Read each document with line numbers. For every instruction (never, always, must, only, do not; in Polish nigdy, zawsze, tylko, musi, nie):
 
 - **Mechanical**: a machine can decide it from a diff. Map it to one kind:
   - `forbid-import`: "do not import X from Y", layering, package boundaries (TypeScript/JavaScript).
