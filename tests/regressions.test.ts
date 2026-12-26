@@ -627,7 +627,8 @@ describe('third check', () => {
 });
 
 it('keeps the other changes when git cannot read one file', () => {
-  repo.write('a.txt', '1\n').write('other.txt', '1\n').commit('one').write('a.txt', '2\n');
+  repo.write('a.txt', '1\n').write('other.txt', '1\n').commit('one');
+  repo.write('a.txt', '2\n');
   chmodSync(join(repo.dir, 'other.txt'), 0o000);
   const staged = stagedByCommand('chmod 644 other.txt && git add -A', repo.dir, repo.dir)?.map((f) => f.path);
   chmodSync(join(repo.dir, 'other.txt'), 0o644);
