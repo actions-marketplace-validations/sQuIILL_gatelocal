@@ -200,7 +200,7 @@ agent makes it: the agent runs it before a tool call and passes the call on stdi
 
 | Agent | `--agent` | Tried in the agent | `warn` reaches the agent |
 | --- | --- | --- | --- |
-| Claude Code | `claude` (default) | no | yes |
+| Claude Code | `claude` (default) | yes, a denied `Write` | yes |
 | Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
 | Codex | `codex` | no | yes |
 | GitHub Copilot CLI and cloud agent | `copilot` | no | per its changelog |
