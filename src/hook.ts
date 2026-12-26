@@ -18,7 +18,7 @@
  * Fail closed: an unreadable rule file or hook input throws, and the CLI exits 2, which blocks
  * the call. Only reads files and runs read-only git commands, like the rest of the CLI.
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config, Rule } from './config.js';
 import { git, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
@@ -193,19 +193,36 @@ function targetPath(input: HookInput): string | null {
     : null;
 }
 
+/** A folder or file of the other checkout a shell call or patch changes, if it changes one. */
+function changedPlace(input: HookInput): string | null {
+  const command = input.tool_input.command;
+  if (typeof command !== 'string') return null;
+  if (input.tool_name === 'Bash') {
+    const call = stagings(command)[0];
+    if (!call || call.dirs.length === 0) return null;
+    let dir = input.cwd;
+    for (const next of call.dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
+    return dir;
+  }
+  if (input.tool_name !== 'apply_patch' || !command.includes('*** Begin Patch')) return null;
+  const first = parsePatch(command)[0];
+  return first ? resolve(input.cwd, first.path) : null;
+}
+
 /**
- * The repository the call changes: the one holding the written file (a worktree or another
- * checkout may differ from the agent's folder), else the agent's. Null when there is none.
+ * The repository the call changes: the one holding the written file, the folder `git add` runs in
+ * or the first patched file (a worktree or another checkout may differ from the agent's folder),
+ * else the agent's. Null when there is none. One call is checked against one repository.
  */
 export function callRoot(input: HookInput): string | null {
-  const file = targetPath(input);
-  if (file === null) return repoRoot(input.cwd);
-  let dir = dirname(file);
-  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  const target = targetPath(input) ?? changedPlace(input);
+  if (target === null) return repoRoot(input.cwd);
+  let dir = target;
+  while (!(existsSync(dir) && statSync(dir).isDirectory()) && dirname(dir) !== dir) dir = dirname(dir);
   try {
     return repoRoot(dir);
   } catch {
-    return null;
+    return targetPath(input) === null ? repoRoot(input.cwd) : null;
   }
 }
 

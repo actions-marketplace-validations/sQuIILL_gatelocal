@@ -174,7 +174,7 @@ describe('setup', () => {
     repo.write('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command }] }] } }));
     expect(setupHooks(repo.dir, ['claude'], 'rules')[0]).toContain('updated PreToolUse');
     expect(read('.claude/settings.json').hooks.PreToolUse[0].hooks[0].command).toBe(
-      './node_modules/.bin/gatelocal hook --mode rules --config rules.yml --shell-writes'
+      '"$(git rev-parse --show-toplevel)"/node_modules/.bin/gatelocal hook --mode rules --config rules.yml --shell-writes'
     );
   });
 

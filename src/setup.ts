@@ -58,34 +58,53 @@ function readObject(path: string): Json {
 
 const GATELOCAL_HOOK = /gatelocal(\.mjs)?["']? hook\b/;
 
+/** The mode the first gatelocal command in `value` runs in, if any. */
+function modeOf(value: unknown): HookMode | undefined {
+  const found = /gatelocal(?:\.mjs)?\\?["']? hook\b[^"]*?--mode[ =](shadow|rules)/.exec(JSON.stringify(value));
+  return found?.[1] as HookMode | undefined;
+}
+
 /**
- * Brings gatelocal commands already in `value` up to date: the mode when one was asked for, and
- * `--shell-writes` where the agent supports it. Everything else in the command stays.
+ * Brings gatelocal entries already there up to date: the mode when one was asked for,
+ * `--shell-writes` and a path that works from any folder where the agent supports them, and the
+ * matcher and failure setting of an entry that holds nothing else. Other flags stay.
  */
-function upgrade(value: unknown, mode: HookMode | undefined, shellWrites: boolean): boolean {
-  if (Array.isArray(value)) return value.map((v) => upgrade(v, mode, shellWrites)).includes(true);
+function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agent: Agent): boolean {
+  if (Array.isArray(value)) return value.map((v) => upgrade(v, mode, planned, agent)).includes(true);
   if (!isObject(value)) return false;
-  let changed = Object.values(value).map((v) => upgrade(v, mode, shellWrites)).includes(true);
-  const command = value.command;
-  if (typeof command !== 'string' || !GATELOCAL_HOOK.test(command)) return changed;
-  let next = command;
-  if (mode !== undefined) {
-    next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : `${next} --mode ${mode}`;
-  }
-  if (shellWrites && !next.includes('--shell-writes')) next = `${next} --shell-writes`;
-  if (next !== command) {
+  const before = JSON.stringify(value);
+  const own = (v: unknown) => isObject(v) && typeof v.command === 'string' && GATELOCAL_HOOK.test(v.command);
+  const inner = Array.isArray(value.hooks) ? value.hooks : null;
+  if (own(value)) {
+    let next = value.command as string;
+    if (mode !== undefined) {
+      next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : `${next} --mode ${mode}`;
+    }
+    if (agent !== 'cursor') {
+      next = next.replace(/^(\.\/)?node_modules\/\.bin\/gatelocal\b/, () => BIN);
+      if (!next.includes('--shell-writes')) next = `${next} --shell-writes`;
+    }
     value.command = next;
-    changed = true;
+  } else if (inner !== null && inner.length > 0 && inner.every(own)) {
+    value.matcher = planned.matcher;
+    const [first] = planned.hooks as Json[];
+    for (const hook of inner as Json[]) {
+      if (first.onFailure !== undefined) hook.onFailure ??= first.onFailure;
+      upgrade(hook, mode, planned, agent);
+    }
+  } else {
+    for (const v of Object.values(value)) upgrade(v, mode, planned, agent);
   }
-  return changed;
+  return JSON.stringify(value) !== before;
 }
 
 /** Returns one line per file saying what happened. Nothing is written unless every file can be. */
 export function setupHooks(root: string, agents: readonly Agent[], mode?: HookMode): string[] {
   const writes = agents.map((agent) => {
-    const { file, base, events } = plan(agent, mode ?? 'shadow');
-    const path = join(root, file);
+    const path = join(root, plan(agent, 'shadow').file);
     const content = readObject(path);
+    // New entries run in the mode the ones already there do, unless a mode was asked for.
+    const { file, base, events } = plan(agent, mode ?? modeOf(content) ?? 'shadow');
     const hooks = content.hooks ?? {};
     if (!isObject(hooks)) throw new ConfigError(`setup: "hooks" in ${path} must be an object; it was left alone`);
     const added: string[] = [];
@@ -94,7 +113,7 @@ export function setupHooks(root: string, agents: readonly Agent[], mode?: HookMo
       const list = hooks[event] ?? [];
       if (!Array.isArray(list)) throw new ConfigError(`setup: "hooks.${event}" in ${path} must be a list; it was left alone`);
       if (GATELOCAL_HOOK.test(JSON.stringify(list).replace(/\\"/g, '"'))) {
-        if (upgrade(list, mode, agent !== 'cursor')) updated.push(event);
+        if (upgrade(list, mode, entry, agent)) updated.push(event);
         continue;
       }
       hooks[event] = [...list, entry];

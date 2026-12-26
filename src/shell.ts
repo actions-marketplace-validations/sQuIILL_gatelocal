@@ -38,7 +38,7 @@ export function shellCommands(line: string): string[][] {
       // A redirection: drop it with its target.
       if (word !== null && /^\d+$/.test(word)) word = null;
       endWord();
-      while ('<>&'.includes(text[i + 1] ?? '')) i++;
+      while (i + 1 < text.length && '<>&'.includes(text[i + 1])) i++;
       while (text[i + 1] === ' ') i++;
       while (i + 1 < text.length && !' \t\n;|&()<>'.includes(text[i + 1])) i++;
     } else if (c === '#' && word === null) {

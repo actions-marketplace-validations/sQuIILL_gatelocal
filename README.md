@@ -99,8 +99,9 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   (or `--json`) prints machine-readable output, `github` prints GitHub Actions annotations and
   `sarif` prints SARIF 2.1.0 for code scanning. `--baseline FILE` leaves out findings the
   baseline already lists.
-- `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other
-  command runs them too and stops with exit code 2 when one fails.
+- `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other command
+  that loads the rule file (`check`, `coverage`, `baseline`, `weaken`, `hook`, `stats`, `backtest`)
+  runs them too and stops with exit code 2 when one fails.
 - `coverage` reads the documents the rules cite, and the rule files of coding agents that no
   rule cites yet: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `QWEN.md`, `WARP.md`,
   `.github/copilot-instructions.md`, `.cursor/rules/`, `.windsurfrules`, `.clinerules`,
@@ -109,8 +110,8 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   are skipped). It splits them into sentences and lists the
   instructions (sentences with never, always, must, required, only, every, do not or don't, or
   the Polish nigdy, zawsze, tylko, musi, trzeba, wymaga, każdy, nie wolno, zabronione, zakaz,
-  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
-  paragraph does not cover the paragraph's other sentences. It also lists backticked paths with a
+  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A citation names
+  lines: a rule citing one line of a paragraph does not cover the sentences on its other lines. It also lists backticked paths with a
   `/` and `npm run` scripts the documents name that do not exist (git-ignored paths and patterns
   are skipped; a path may start with the repository folder's name; a path without an extension also matches a source file such as `.ts` or `.mjs`, and
   `npm run name:<placeholder>` needs at least one script starting with `name:`). It exits with 1 on a citation that points at nothing (missing file, line past the
@@ -127,8 +128,8 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   removed, got a lower `level`, lost globs from `files`, `targets`, `modules`, `companions` or
   `on`, gained a `names` filter or lost entries from it, gained exemptions in `allow` or
   `allow_targets`, or lost `expect: fail` examples. A
-  changed regex or kind is listed for review. A weakening is accepted when the rule's `reason`
-  changed in the same edit.
+  changed regex or kind counts too, since it cannot be told whether it is stricter. A weakening is
+  accepted when the rule's `reason` changed in the same edit.
 - `mark` records whether a finding was a real problem (`hit`) or a false alarm (`false`).
 - `stats` prints runs, findings and verdicts per ISO week, then a row per rule with its level,
   its share of false alarms and the next step the marks support. A rule is `ready for warn` or
@@ -201,7 +202,7 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
   with the reason (fail closed).
 
 To block calls (`--mode rules`), register the hook in the project instead, as in the next
-section, and disable the plugin's hook for that project so calls are not logged twice.
+section, and disable the plugin for that project so calls are not checked twice.
 
 ## As an agent hook
 
@@ -220,8 +221,8 @@ and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
 
 In a project with a local install, one command writes the entries below. It keeps what the
 files already hold, adds nothing twice, and leaves a file it cannot read alone. A gatelocal hook
-registered earlier is brought up to date: `--shell-writes` is added, and the mode changes when you
-pass `--mode`.
+registered earlier is brought up to date: `--shell-writes`, a path that works from any folder and
+the current matcher, and the mode changes only when you pass `--mode`.
 
 ```bash
 npx gatelocal setup --agent claude,codex,cursor
@@ -299,7 +300,8 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   run: writing a file is not committing it, and one edit never carries its companions.
 - A shell call with `git add` or `git commit` (`-a` or paths) is checked with
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
-  followed; variables, substitutions and scripts are not.
+  followed, also into another checkout, whose rule file then applies (one repository per call);
+  variables, substitutions and scripts are not.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is
   compared, and the line rules report what appeared while the command ran. It has already run, so
@@ -358,7 +360,8 @@ jobs:
 ```
 
 On a pull request it checks everything the branch adds on top of its base, on a push the
-pushed commit against its parent. Inputs: `base` (another ref to compare with), `config`,
+pushed head commit against its parent (not every commit of a push; use pull requests, or `base`,
+for that). Inputs: `base` (another ref to compare with), `config`,
 `report-only`, `weaken`, `coverage`. Findings appear as annotations on the changed lines.
 This repository checks itself that way against its own [`gatelocal.yml`](gatelocal.yml) (see
 `.github/workflows/ci.yml`).
@@ -413,7 +416,7 @@ prose:
 | `forbid-import` | An added import, re-export, `import()` or `require()` that resolves to a forbidden repo path or module | `targets` (repo path globs), `modules` (specifier globs), `allow_targets`, `ignore_type_only` (skip `import type` and imports of only types, which vanish at runtime), `names` (only flag imports that take a value with a matching name, such as `run*`, or the whole module; not with `transitive`), `transitive` (also flag an import of an allowed repo module that reaches a forbidden one through its own relative imports; the finding shows the chain) |
 | `forbid-added-pattern` | An added line matching a regex | `pattern`, `flags` |
 | `forbid-staged-path` | A file at a forbidden path whose change status is in `on`; by default every status except `deleted`, so deleting it is allowed | `on` (`added`, `modified`, `deleted`, `renamed`, `copied`, `type_changed`), e.g. `[modified, deleted, renamed]` for append-only migrations |
-| `require-companion` | A changed file without a matching change in each companion glob; `{stem}` is the file name without extension | `companions` |
+| `require-companion` | An added or modified file without a matching change in each companion glob (a deletion asks for none); `{stem}` is the file name without extension | `companions` |
 | `require-alongside` | An added line matching `when` in a file that, after the change, does not match `require` | `when`, `require`, `flags` |
 
 Imports are read with the TypeScript parser, so an import inside a string or comment is not
@@ -453,7 +456,7 @@ one has a `target` block that `check` and `backtest` ignore:
 target:
   repo: lgazo/drawio-mcp-server   # GitHub owner/name
   doc: AGENTS.md                  # where the rules come from
-  doc_commit: e7ddb4a0e097…       # last commit that changed doc when the rules were written
+  doc_commit: 6a8161b77563…       # last commit that changed doc when the rules were written
   since: '2026-04-26'             # first day the backtest covers
   pinned: a8be08f1b645…           # commit the expected results were recorded at
 ```

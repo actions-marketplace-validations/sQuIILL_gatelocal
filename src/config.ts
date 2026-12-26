@@ -373,5 +373,12 @@ export function parseConfig(text: string, origin = 'gatelocal.yml'): Config {
 }
 
 export function loadConfig(path: string): Config {
-  return parseConfig(readFileSync(path, 'utf8'), path);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    throw new ConfigError(`no rule file at ${path}; write one first (see "Rule file" in the README)`);
+  }
+  return parseConfig(text, path);
 }

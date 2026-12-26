@@ -86,7 +86,7 @@ function main(argv: string[]): number {
     return values.help ? 0 : 2;
   }
   const repo = resolve(values.repo);
-  const configPath = resolve(values.config ?? resolve(repo, 'gatelocal.yml'));
+  const configPath = resolve(values.config ?? resolve(topFolder(repo), 'gatelocal.yml'));
 
   switch (command) {
     case 'check': {
@@ -145,7 +145,7 @@ function main(argv: string[]): number {
     case 'baseline': {
       const config = loadCheckedConfig(configPath);
       const baseline = buildBaseline(repo, config, values.commit ?? 'HEAD');
-      const out = resolve(values.out ?? resolve(repo, 'gatelocal.baseline.json'));
+      const out = resolve(values.out ?? resolve(topFolder(repo), 'gatelocal.baseline.json'));
       writeFileSync(out, formatBaseline(baseline));
       console.log(`Recorded ${baseline.entries.length} existing line-level finding(s) at ${baseline.ref.slice(0, 12)} in ${out}`);
       return 0;
@@ -215,6 +215,8 @@ function main(argv: string[]): number {
       return 0;
     }
     case 'stats': {
+      // Without a rule file there are no levels to advise on; a broken one is still an error.
+      const config = existsSync(configPath) ? loadCheckedConfig(configPath) : null;
       const path = logPath(repo);
       const events = readLog(path);
       const weeks = weeklyStats(events);
@@ -224,8 +226,6 @@ function main(argv: string[]): number {
       }
       console.log('week\truns\tfindings\thit\tfalse\tunmarked');
       for (const w of weeks) console.log([w.week, w.runs, w.findings, w.hit, w.false, w.unmarked].join('\t'));
-      // Without a rule file there are no levels to advise on; a broken one is still an error.
-      const config = existsSync(configPath) ? loadCheckedConfig(configPath) : null;
       const rules = ruleStats(events, config ? new Map(config.rules.map((r) => [r.id, ruleVersion(r)])) : undefined);
       if (rules.length > 0) {
         const levels = config ? new Map(config.rules.map((r) => [r.id, r.level])) : null;
@@ -249,7 +249,7 @@ function main(argv: string[]): number {
           return 2;
         }
       }
-      const repos = (rest.length > 0 ? rest : ['.']).map((dir) => resolve(dir));
+      const repos = (rest.length > 0 ? rest : ['.']).map((dir) => topFolder(resolve(dir)));
       const rows = repos.map((dir) => ({ repo: dir, summary: summarize(readLog(logPath(dir)), since) }));
       console.log(formatSummaries(rows));
       return 0;
@@ -275,6 +275,15 @@ function main(argv: string[]): number {
     default:
       console.error(`Unknown command "${command}"\n${USAGE}`);
       return 2;
+  }
+}
+
+/** The root of the repository `dir` is in, or `dir` itself outside git (`test` needs no repository). */
+function topFolder(dir: string): string {
+  try {
+    return repoRoot(dir);
+  } catch {
+    return dir;
   }
 }
 

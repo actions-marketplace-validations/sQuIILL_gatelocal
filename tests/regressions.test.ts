@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
-import { stagedChanges } from '../src/diff.js';
-import { runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
+import { commitChanges, stagedChanges } from '../src/diff.js';
+import { callRoot, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
 import { ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
 import { runRules } from '../src/rules/index.js';
+import { setupHooks } from '../src/setup.js';
 import { stagings } from '../src/shell.js';
 import { TempRepo } from './helpers.js';
 
@@ -132,5 +135,61 @@ describe('measurement', () => {
 
   it('keeps an older mark when only newer runs are asked for', () => {
     expect(summarize(events, new Date('2026-12-05'))).toMatchObject({ runs: 1, findings: 1, hit: 1, unmarked: 0 });
+  });
+});
+
+describe('other checkouts, shallow clones, old entries', () => {
+  it('refuses to compare a shallow commit with nothing', () => {
+    repo.write('a.ts', 'console.log(1)\n').commit('old');
+    repo.write('b.ts', '1\n').commit('new');
+    const clone = join(repo.dir, 'shallow');
+    repo.git('clone', '-q', '--depth', '1', `file://${repo.dir}`, clone);
+    expect(() => commitChanges(clone, 'HEAD')).toThrow('fetch-depth');
+  });
+
+  it('checks git add and apply_patch in another checkout with that checkout’s rules', () => {
+    const other = new TempRepo();
+    try {
+      other.write('.env', 'K=1\n');
+      for (const command of [`git -C ${other.dir} add .env`, `cd ${other.dir} && git add .env`]) {
+        const call = input('Bash', { command });
+        expect(callRoot(call), command).toBe(realpathSync(other.dir));
+        expect(stagedByCommand(command, callRoot(call) as string, repo.dir)?.map((f) => f.path), command).toEqual(['.env']);
+      }
+      const patch = `*** Begin Patch\n*** Add File: ${join(other.dir, 'p.ts')}\n+console.log(1)\n*** End Patch`;
+      expect(runHook(config(), input('apply_patch', { command: patch }), 'rules').findings.map((v) => v.path)).toEqual(['p.ts']);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('brings an old rules-mode entry fully up to date', () => {
+    const command = './node_modules/.bin/gatelocal hook --mode rules';
+    repo.write('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Write|Edit|Bash', hooks: [{ type: 'command', command }] }] } }));
+    setupHooks(repo.dir, ['claude']);
+    const { hooks } = JSON.parse(readFileSync(join(repo.dir, '.claude/settings.json'), 'utf8'));
+    expect(hooks.PreToolUse[0]).toMatchObject({ matcher: 'Write|Edit|MultiEdit|Bash', hooks: [{ onFailure: 'block' }] });
+    for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
+      expect(hooks[event][0].hooks[0].command).toContain('git rev-parse --show-toplevel');
+      expect(hooks[event][0].hooks[0].command).toContain('--mode rules');
+    }
+  });
+
+  it('finds the rule file at the repository root from a subfolder, and says when there is none', () => {
+    const CLI = resolve(__dirname, '../src/cli.ts');
+    const TSX = resolve(__dirname, '../node_modules/.bin/tsx');
+    repo.write('sub/x', '1\n');
+    const run = () => spawnSync(TSX, [CLI, 'check'], { cwd: join(repo.dir, 'sub'), encoding: 'utf8' });
+    expect(run().stderr).toContain('write one first');
+    repo.write('gatelocal.yml', "version: 1\nrules:\n  - { id: e, kind: forbid-staged-path, files: ['.env'], message: m, source: 'A.md:1' }\n");
+    expect(run().status).toBe(0);
+  });
+});
+
+describe('commands cut short', () => {
+  it('returns for a command that ends in a redirection', () => {
+    for (const line of ['git add . >', 'git add . <', 'git commit -am x 2>&', 'cat <<EOF<', '>', '<']) {
+      expect(() => stagings(line), line).not.toThrow();
+    }
   });
 });

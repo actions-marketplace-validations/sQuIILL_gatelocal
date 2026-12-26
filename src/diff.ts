@@ -251,6 +251,10 @@ export function commitChanges(repo: string, commit: string): ChangeSet {
   try {
     base = git(repo, ['rev-parse', '--verify', '-q', `${sha}^1`]).trim();
   } catch {
+    // A shallow clone hides the parents too, and comparing with nothing would call all code new.
+    if (/^parent /m.test(git(repo, ['cat-file', 'commit', sha]).split('\n\n')[0])) {
+      throw new Error(`the parent of commit ${sha.slice(0, 12)} is not in this clone; fetch more history (actions/checkout: fetch-depth: 0)`);
+    }
     base = emptyTree(repo); // root commit has no parent
   }
   return buildChangeSet(repo, sha, [base, sha], `${sha}:`);
