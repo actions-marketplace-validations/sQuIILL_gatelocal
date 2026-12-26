@@ -33,7 +33,7 @@ every commit against it, on your machine:
 - **Also before the agent acts.** `hook` checks a coding agent's tool call (an edit, a `git add`)
   with the same rules, first only logging what it would have blocked.
 
-Status: early (0.4.0).
+Status: early (0.6.0).
 
 ## Example
 
@@ -163,7 +163,7 @@ With the [pre-commit](https://pre-commit.com) framework, add to `.pre-commit-con
 ```yaml
 repos:
   - repo: https://github.com/sQuIILL/gatelocal
-    rev: v0.5.1          # a tag or commit of this repository (0.4.0 or later)
+    rev: v0.6.0          # a tag or commit of this repository (0.4.0 or later)
     hooks:
       - id: gatelocal
         args: [--report-only]
@@ -190,8 +190,8 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
 - `/gatelocal:review-findings` goes through `report` with you and runs `mark` on the verdicts
   you confirm, then recommends per rule whether to raise its level or narrow it.
 - The hook runs `gatelocal hook --mode shadow` before each `Write`, `Edit`, `MultiEdit` and
-  `Bash` call in a project that has `gatelocal.yml` at its git root: findings are logged,
-  nothing is blocked. Projects without `gatelocal.yml`, and folders outside git, are skipped.
+  `Bash` call, and after each `Bash` call to check what it wrote, in a project that has
+  `gatelocal.yml` at its git root: findings are logged, no rule blocks. Projects without `gatelocal.yml`, and folders outside git, are skipped.
   It uses the project's own `node_modules/gatelocal` when installed, else the copy Claude Code
   installed with the plugin. If neither exists, or the rule file is broken, the call is blocked
   with the reason (fail closed).
@@ -283,7 +283,8 @@ a hook nobody approved.
 ```
 
 Cursor also runs the hooks registered in `.claude/settings.json`, so a project that has the
-Claude Code hook above is checked in Cursor too, and needs no second hook for it.
+Claude Code hook above is checked in Cursor too and needs no second hook. With both, as after
+`setup --agent claude,cursor`, Cursor checks each call twice; a problem is still counted once.
 
 ### What the hook checks
 
@@ -295,10 +296,15 @@ Claude Code hook above is checked in Cursor too, and needs no second hook for it
   followed; variables, substitutions and scripts are not.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is
-  compared, and the line rules report what the command brought in. The command has already run, so
+  compared, and the line rules report what appeared while the command ran. It has already run, so
   nothing is blocked: in `--mode rules` the agent is told to fix it. This works with Claude Code
-  and Codex, not Cursor. A command that commits what it wrote is left to the pre-commit hook and
-  CI, and a command that restores old lines (`git stash pop`) has them reported.
+  and Codex, not Cursor. Only uncommitted lines are compared: a commit, checkout or merge in the
+  command is left to the pre-commit hook and CI. Lines a command restores (`git stash pop`, a
+  merge with conflicts) are reported, and so may lines another call writes at the same time.
+  Untracked files over 2 MB or unreadable are named and skipped. When the check cannot run, the
+  agent is told; a command that already ran is never blocked.
+- The committed hook entries need gatelocal 0.6.0 or later in `node_modules`, in every checkout
+  and worktree: without it the hook fails and, with `onFailure: "block"`, so does the call.
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,
@@ -337,7 +343,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: sQuIILL/gatelocal@v0.5.1   # a tag or commit of this repository (0.4.0 or later)
+      - uses: sQuIILL/gatelocal@v0.6.0   # a tag or commit of this repository (0.4.0 or later)
         with:
           weaken: ${{ github.event_name == 'pull_request' }}
           coverage: ${{ github.event_name == 'pull_request' }}

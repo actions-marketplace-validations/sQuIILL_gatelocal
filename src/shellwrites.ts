@@ -4,7 +4,7 @@
  * there, and after it, to report only what the command brought in.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Config } from './config.js';
 import { headOrEmpty, workingChanges } from './diff.js';
@@ -13,15 +13,12 @@ import { checkRule, type Violation } from './rules/index.js';
 
 const LINE_KINDS: ReadonlyArray<string> = ['forbid-import', 'forbid-added-pattern', 'require-alongside'];
 
-interface Snapshot {
-  base: string;
-  keys: string[];
-}
+type Seen = Pick<Violation, 'rule' | 'path' | 'detail'>;
 
-const key = (v: Violation) => `${v.rule}\0${v.path}\0${v.detail}`;
+const key = (v: Seen) => `${v.rule}\0${v.path}\0${v.detail}`;
 
-function findings(config: Config, root: string, base: string): Violation[] {
-  const changes = workingChanges(root, base);
+function findings(config: Config, root: string): Violation[] {
+  const changes = workingChanges(root, headOrEmpty(root));
   return config.rules.filter((r) => LINE_KINDS.includes(r.kind)).flatMap((r) => checkRule(r, changes));
 }
 
@@ -32,26 +29,42 @@ function snapshotPath(root: string, id: string): string {
 }
 
 export function rememberBefore(config: Config, root: string, id: string): void {
-  const base = headOrEmpty(root);
   const path = snapshotPath(root, id);
   mkdirSync(dirname(path), { recursive: true });
-  const snapshot: Snapshot = { base, keys: findings(config, root, base).map(key) };
-  writeFileSync(path, JSON.stringify(snapshot));
+  const seen: Seen[] = findings(config, root).map(({ rule, path: file, detail }) => ({ rule, path: file, detail }));
+  writeFileSync(path, JSON.stringify(seen));
 }
 
-/** What the command brought in: findings now that the snapshot did not have, counting repeats. */
-export function newSince(config: Config, root: string, id: string): Violation[] {
+/**
+ * What the command brought in: uncommitted findings now that were not there before, counting
+ * repeats. Committed work (a commit, checkout or merge in the command) is left to the commit
+ * check and CI. Null when there is nothing to compare with: the command was not seen before it
+ * ran (it created the rule file, changed repository), or a second hook already took the record.
+ */
+export function newSince(config: Config, root: string, id: string): Violation[] | null {
   const path = snapshotPath(root, id);
-  if (!existsSync(path)) {
-    throw new Error('hook: no record from before this command; register the before-command hook with --shell-writes too');
+  const claimed = `${path}.${process.pid}`;
+  try {
+    renameSync(path, claimed); // atomic: of two hooks for one call, one gets it
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
-  const snapshot = JSON.parse(readFileSync(path, 'utf8')) as Snapshot;
-  rmSync(path);
-  const had = new Map<string, number>();
-  for (const k of snapshot.keys) had.set(k, (had.get(k) ?? 0) + 1);
-  return findings(config, root, snapshot.base).filter((v) => {
-    const left = had.get(key(v)) ?? 0;
-    if (left > 0) had.set(key(v), left - 1);
-    return left === 0;
+  const seen = JSON.parse(readFileSync(claimed, 'utf8')) as Seen[];
+  rmSync(claimed);
+  const left = new Map<string, number>();
+  for (const v of seen) left.set(key(v), (left.get(key(v)) ?? 0) + 1);
+  const unseen = findings(config, root).filter((v) => {
+    const n = left.get(key(v)) ?? 0;
+    if (n > 0) left.set(key(v), n - 1);
+    return n === 0;
+  });
+  // What was in a file that is gone now moved with it.
+  const moved = seen.filter((v) => !existsSync(join(root, v.path)));
+  return unseen.filter((v) => {
+    const at = moved.findIndex((m) => m.rule === v.rule && m.detail === v.detail);
+    if (at === -1) return true;
+    moved.splice(at, 1);
+    return false;
   });
 }

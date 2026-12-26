@@ -304,16 +304,31 @@ export function runHook(config: Config, input: HookInput, mode: HookMode, now = 
   const root = callRoot(input);
   if (root === null) return silent;
   const id = input.tool_use_id ?? String(input.tool_input.command);
-  const result = after === undefined ? checkToolCall(config, input) : { ref: 'hook:shell', findings: newSince(config, root, id) };
+  let result: { ref: string; findings: Violation[] } | null;
+  if (after === undefined) result = checkToolCall(config, input);
+  else {
+    const found = newSince(config, root, id);
+    result = found === null ? null : { ref: 'hook:shell', findings: found };
+  }
   const said = (level: Violation['level']) => {
     const list = result?.findings.filter((v) => v.level === level) ?? [];
     return mode === 'rules' && list.length > 0 ? reason(list) : null;
   };
   const deny = said('enforce');
   // A command that will not run writes nothing, so there is nothing to remember it by.
-  if (shell && after === undefined && deny === null) rememberBefore(config, root, id);
+  let unchecked: string | null = null;
+  if (shell && after === undefined && deny === null) {
+    try {
+      rememberBefore(config, root, id);
+    } catch (error) {
+      // The command itself passed; refusing it could also refuse the one that removes the cause.
+      unchecked = `GateLocal cannot check what this command writes: ${(error as Error).message}`;
+      console.error(unchecked);
+    }
+  }
+  if (!result || result.findings.length === 0) return unchecked === null ? silent : { ...silent, warn: unchecked };
   if (!result || result.findings.length === 0) return silent;
   recordRun(logPath(root), result.ref, result.findings, now);
-  const done = (text: string | null) => (text === null || after === undefined ? text : `The command already ran. Fix this before going on.\n${text}`);
+  const done = (text: string | null) => (text === null || after === undefined ? text : `These lines appeared while the command ran, so they are already written. Fix what it wrote (another call running at the same time may have written some).\n${text}`);
   return { findings: result.findings, deny: done(deny), warn: done(deny === null ? said('warn') : null), ...(after ? { after } : {}) };
 }

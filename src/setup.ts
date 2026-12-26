@@ -56,28 +56,57 @@ function readObject(path: string): Json {
   return value;
 }
 
+const GATELOCAL_HOOK = /gatelocal(\.mjs)?["']? hook\b/;
+
+/**
+ * Brings gatelocal commands already in `value` up to date: the mode when one was asked for, and
+ * `--shell-writes` where the agent supports it. Everything else in the command stays.
+ */
+function upgrade(value: unknown, mode: HookMode | undefined, shellWrites: boolean): boolean {
+  if (Array.isArray(value)) return value.map((v) => upgrade(v, mode, shellWrites)).includes(true);
+  if (!isObject(value)) return false;
+  let changed = Object.values(value).map((v) => upgrade(v, mode, shellWrites)).includes(true);
+  const command = value.command;
+  if (typeof command !== 'string' || !GATELOCAL_HOOK.test(command)) return changed;
+  let next = command;
+  if (mode !== undefined) {
+    next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : `${next} --mode ${mode}`;
+  }
+  if (shellWrites && !next.includes('--shell-writes')) next = `${next} --shell-writes`;
+  if (next !== command) {
+    value.command = next;
+    changed = true;
+  }
+  return changed;
+}
+
 /** Returns one line per file saying what happened. Nothing is written unless every file can be. */
-export function setupHooks(root: string, agents: readonly Agent[], mode: HookMode): string[] {
+export function setupHooks(root: string, agents: readonly Agent[], mode?: HookMode): string[] {
   const writes = agents.map((agent) => {
-    const { file, base, events } = plan(agent, mode);
+    const { file, base, events } = plan(agent, mode ?? 'shadow');
     const path = join(root, file);
     const content = readObject(path);
     const hooks = content.hooks ?? {};
     if (!isObject(hooks)) throw new ConfigError(`setup: "hooks" in ${path} must be an object; it was left alone`);
     const added: string[] = [];
+    const updated: string[] = [];
     for (const [event, entry] of Object.entries(events)) {
       const list = hooks[event] ?? [];
       if (!Array.isArray(list)) throw new ConfigError(`setup: "hooks.${event}" in ${path} must be a list; it was left alone`);
-      if (/gatelocal(\.mjs)?"? hook\b/.test(JSON.stringify(list).replace(/\\"/g, '"'))) continue;
+      if (GATELOCAL_HOOK.test(JSON.stringify(list).replace(/\\"/g, '"'))) {
+        if (upgrade(list, mode, agent !== 'cursor')) updated.push(event);
+        continue;
+      }
       hooks[event] = [...list, entry];
       added.push(event);
     }
-    return { agent, file, path, added, content: { ...base, ...content, hooks } };
+    return { file, path, added, updated, content: { ...base, ...content, hooks } };
   });
-  return writes.map(({ file, path, added, content }) => {
-    if (added.length === 0) return `${file}: a gatelocal hook is already there, left unchanged`;
+  return writes.map(({ file, path, added, updated, content }) => {
+    if (added.length === 0 && updated.length === 0) return `${file}: a gatelocal hook is already there, left unchanged`;
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(content, null, 2)}\n`);
-    return `${file}: added ${added.join(', ')}`;
+    const what = [added.length > 0 ? `added ${added.join(', ')}` : '', updated.length > 0 ? `updated ${updated.join(', ')}` : ''];
+    return `${file}: ${what.filter(Boolean).join('; ')}`;
   });
 }
