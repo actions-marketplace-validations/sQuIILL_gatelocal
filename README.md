@@ -36,7 +36,7 @@ every commit against it, on your machine:
   happens and, in Claude Code and Codex, what a shell command wrote right after it, with the same
   rules; first it only logs. `setup` registers it.
 
-Status: early (0.6.0).
+Status: early (0.6.1).
 
 ## Example
 
@@ -168,7 +168,7 @@ With the [pre-commit](https://pre-commit.com) framework, add to `.pre-commit-con
 ```yaml
 repos:
   - repo: https://github.com/sQuIILL/gatelocal
-    rev: v0.6.0          # a tag or commit of this repository (0.4.0 or later)
+    rev: v0.6.1          # a tag or commit of this repository (0.4.0 or later)
     hooks:
       - id: gatelocal
         args: [--report-only]
@@ -359,7 +359,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: sQuIILL/gatelocal@v0.6.0   # a tag or commit of this repository (0.4.0 or later)
+      - uses: sQuIILL/gatelocal@v0.6.1   # a tag or commit of this repository (0.4.0 or later)
         with:
           weaken: ${{ github.event_name == 'pull_request' }}
           coverage: ${{ github.event_name == 'pull_request' }}
