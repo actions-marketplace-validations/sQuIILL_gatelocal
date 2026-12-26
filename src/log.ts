@@ -3,6 +3,7 @@
  * (`<git-common-dir>/gatelocal/log.jsonl`), so it is never tracked and needs no .gitignore entry.
  * Verdicts are separate `mark` events; nothing is rewritten.
  */
+import { shorten } from './rules/types.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -40,16 +41,23 @@ export function logPath(repo: string): string {
 
 export function readLog(path: string): LogEvent[] {
   if (!existsSync(path)) return [];
-  return readFileSync(path, 'utf8')
+  let bad = 0;
+  const events = readFileSync(path, 'utf8')
     .split('\n')
     .filter((l) => l.trim() !== '')
-    .map((l, i) => {
+    .flatMap((l): LogEvent[] => {
       try {
-        return JSON.parse(l) as LogEvent;
+        const event = JSON.parse(l) as LogEvent | null;
+        if (typeof event?.type === 'string') return [event];
       } catch {
-        throw new Error(`${path}:${i + 1}: not valid JSON`);
+        // counted below
       }
+      bad += 1;
+      return [];
     });
+  // One half-written line (a full disk, a killed process) must not stop `stats` and `report`.
+  if (bad > 0) console.error(`gatelocal: ${path}: ${bad} unreadable line(s) skipped`);
+  return events;
 }
 
 function append(path: string, events: LogEvent[]): void {
@@ -70,7 +78,7 @@ export function recordRun(path: string, ref: string, findings: Violation[], now 
     const key = `${v.rule}\0${v.path}\0${v.line}\0${v.detail}`;
     const index = seen.get(key) ?? 0;
     seen.set(key, index + 1);
-    return { type: 'finding', id: findingId(v, at, index), at, ref, ...v };
+    return { type: 'finding', id: findingId(v, at, index), at, ref, ...v, detail: shorten(v.detail) };
   });
   append(path, [{ type: 'run', at, ref, findings: findings.length }, ...events]);
   return events;
@@ -104,6 +112,8 @@ export function isoWeek(at: string): string {
 
 /** One problem, however many runs logged it. */
 interface Group {
+  /** Rule versions that found it. */
+  versions: Set<string | undefined>;
   first: FindingEvent;
   newest: FindingEvent;
   verdict?: Verdict;
@@ -129,7 +139,8 @@ function grouped(events: LogEvent[]): Group[] {
     const index = nth.get(run) ?? 0;
     nth.set(run, index + 1);
     const key = `${same}\0${index}`;
-    const group = groups.get(key) ?? { first: e, newest: e, order: -1 };
+    const group = groups.get(key) ?? { versions: new Set<string | undefined>(), first: e, newest: e, order: -1 };
+    group.versions.add(e.ruleVersion);
     if (e.at >= group.newest.at) group.newest = e;
     const mark = marks.get(e.id);
     if (mark && mark.order > group.order) Object.assign(group, { verdict: mark.verdict, order: mark.order });
@@ -163,16 +174,23 @@ export interface RuleStats {
   hit: number;
   false: number;
   unmarked: number;
+  /** Problems only an earlier version of the rule found; not part of the counts above. */
+  older: number;
 }
 
-/** Counts per rule, for deciding which level a rule has earned. */
-export function ruleStats(events: LogEvent[]): RuleStats[] {
+/**
+ * Counts per rule, for deciding which level a rule has earned. With `current` (rule id to
+ * version), only what the rule as it is now found is counted.
+ */
+export function ruleStats(events: LogEvent[], current?: Map<string, string>): RuleStats[] {
   const rules = new Map<string, RuleStats>();
   for (const g of grouped(events)) {
     const rule = g.first.rule;
     let s = rules.get(rule);
-    if (!s) rules.set(rule, (s = { rule, findings: 0, hit: 0, false: 0, unmarked: 0 }));
-    count(s, g.verdict);
+    if (!s) rules.set(rule, (s = { rule, findings: 0, hit: 0, false: 0, unmarked: 0, older: 0 }));
+    const version = current?.get(rule);
+    if (version !== undefined && !g.versions.has(version)) s.older += 1;
+    else count(s, g.verdict);
   }
   return [...rules.values()].sort((a, b) => a.rule.localeCompare(b.rule));
 }

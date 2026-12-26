@@ -8,7 +8,12 @@ import { matcher, violation, type RuleCheck } from './types.js';
 export const checkForbidStagedPath: RuleCheck<ForbidStagedPathRule> = (rule, changes) => {
   const inScope = matcher(rule.files);
   const exempt = matcher(rule.allow);
-  return changes.files
-    .filter((f) => rule.on.includes(f.status) && inScope(f.path) && !exempt(f.path))
-    .map((file) => violation(rule, file.path, null, `${file.status} ${file.path}`));
+  const covered = (path: string) => inScope(path) && !exempt(path);
+  // Moving a protected file away removes it from where the rule protects it.
+  const movedAway = rule.on.includes('deleted') || (rule.on.includes('renamed') && !rule.on.includes('added'));
+  return changes.files.flatMap((file) => {
+    if (rule.on.includes(file.status) && covered(file.path)) return [violation(rule, file.path, null, `${file.status} ${file.path}`)];
+    if (file.status !== 'renamed' || !movedAway || file.oldPath === undefined || !covered(file.oldPath)) return [];
+    return [violation(rule, file.path, null, `renamed ${file.oldPath} → ${file.path}`)];
+  });
 };

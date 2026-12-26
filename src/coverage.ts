@@ -16,8 +16,8 @@
  * Coverage is judged per sentence, so a rule citing one sentence of a paragraph does not cover
  * the paragraph's other instructions.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ConfigError, parseCitations, parseConfig, type Citation, type Config } from './config.js';
 import { ruleDocs } from './ruledocs.js';
 
@@ -211,6 +211,7 @@ export function staleReferences(doc: string, text: string, env: CoverageEnv): st
     for (const m of line.matchAll(/`([^`]+)`/g)) {
       const token = m[1].replace(/:\d+(-\d+)?$/, '').replace(/[.,]$/, '');
       if (!token.includes('/') || NOT_A_PATH.test(token) || /^[a-z]+:\/\//i.test(token) || token.startsWith('-')) continue;
+      if (NOT_A_FILE.test(token)) continue;
       const path = token.replace(/^\.\//, '').replace(/\/$/, '');
       if (path === '' || path.startsWith('/') || path.startsWith('~') || path.startsWith('@')) continue;
       const candidates = docDir === '' ? [path] : [path, `${docDir}/${path}`];
@@ -219,14 +220,18 @@ export function staleReferences(doc: string, text: string, env: CoverageEnv): st
       out.push(`${where}: \`${token}\` does not exist`);
     }
     if (env.scripts) {
-      for (const m of line.matchAll(/\bnpm (?:run(?:-script)? ([\w:.@/-]+)(<)?|(test)\b)/g)) {
+      for (const m of line.matchAll(/\bnpm (?:run(?:-script)?(?= )|(test)\b)/g)) {
+        const script = m[1] ?? scriptName(line.slice(m.index + m[0].length));
+        if (script === null) continue;
+        const prefix = script.endsWith('<');
         const scripts = env.scripts;
-        if (m[2]) {
+        if (prefix) {
           // `npm run pages:read:<lens>`: a family of scripts; at least one must exist.
-          if (![...scripts].some((s) => s.startsWith(m[1]))) out.push(`${where}: no npm script starts with "${m[1]}"`);
+          const start = script.slice(0, -1);
+          if (![...scripts].some((s) => s.startsWith(start))) out.push(`${where}: no npm script starts with "${start}"`);
           continue;
         }
-        const name = (m[1] ?? m[3]).replace(/[.,:]$/, '');
+        const name = script.replace(/[.,:]$/, '');
         if (!scripts.has(name)) out.push(`${where}: npm script "${name}" is not in package.json`);
       }
     }
@@ -338,18 +343,30 @@ function drift(
 
 /** Reads documents, existence and package.json scripts from a folder on disk. */
 export function diskEnv(dir: string, isIgnored: (path: string) => boolean, files: string[]): CoverageEnv {
-  const pkgPath = join(dir, 'package.json');
+  // A monorepo's document may name a script of any of its packages.
   let scripts: Set<string> | null = null;
-  if (existsSync(pkgPath)) {
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
-    scripts = new Set(Object.keys(pkg.scripts ?? {}));
+  for (const file of new Set(['package.json', ...files.filter((f) => /(^|\/)package\.json$/.test(f))])) {
+    const path = join(dir, file);
+    if (!existsSync(path)) continue;
+    let pkg: { scripts?: Record<string, string> } | null;
+    try {
+      pkg = JSON.parse(readFileSync(path, 'utf8')) as { scripts?: Record<string, string> };
+    } catch (error) {
+      if (file === 'package.json') throw error;
+      continue; // a fixture that is broken on purpose
+    }
+    scripts ??= new Set();
+    for (const name of Object.keys(pkg?.scripts ?? {})) scripts.add(name);
   }
   // A document may start a path with the repository's own name (`app/AGENTS.md` inside `app`).
   const own = `${basename(resolve(dir))}/`;
   return {
     readDoc: (doc) => {
       const path = join(dir, doc);
-      return existsSync(path) && statSync(path).isFile() ? readFileSync(path, 'utf8') : null;
+      if ((process.env.CI && leaves(dir, resolve(dir, doc))) || !existsSync(path) || !statSync(path).isFile()) return null;
+      // In CI a pull request's link could make the log quote a file of the runner.
+      if (process.env.CI && leaves(realpathSync(dir), realpathSync(path))) return null;
+      return readFileSync(path, 'utf8');
     },
     exists: (path) =>
       existsSync(join(dir, path)) || (path.startsWith(own) && existsSync(join(dir, path.slice(own.length)))),
@@ -357,6 +374,31 @@ export function diskEnv(dir: string, isIgnored: (path: string) => boolean, files
     files,
     scripts,
   };
+}
+
+/** Whether `path` lies outside the folder `dir`, by name. */
+function leaves(dir: string, path: string): boolean {
+  const rel = relative(resolve(dir), path);
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
+/** A backticked token with a `/` that is no path of this repository. */
+const NOT_A_FILE =
+  /^(?:(?:origin|upstream)\/|(?:application\/(?:json|xml|pdf|zip|yaml|javascript|octet-stream|x-www-form-urlencoded)|text\/(?:plain|html|css|csv|javascript|markdown|xml)|image\/(?:png|jpeg|gif|webp|svg\+xml)|multipart\/form-data)$)/;
+
+/**
+ * The script named after `npm run`, with a trailing `<` for a family of them; null when none is.
+ * Word by word: one pattern over all the flags backtracks exponentially.
+ */
+function scriptName(rest: string): string | null {
+  const words = rest.split('`')[0].replace(/"[^"]*"|'[^']*'/g, 'quoted').split(' ').filter((w) => w !== '');
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === '-w' || words[i] === '--workspace' || words[i] === '--prefix') i++;
+    else if (words[i].startsWith('-')) {
+      if (!/^--?[\w-]+(=\S*)?$/.test(words[i])) return null; // punctuation: prose, not a command
+    } else return /^[\w:.@/][\w:.@/-]*<?/.exec(words[i])?.[0] ?? null;
+  }
+  return null;
 }
 
 /** Parses a rule file read from a base commit; its rule tests are not run. */

@@ -25,12 +25,25 @@ function scriptKind(path: string): ts.ScriptKind {
 export function listImports(path: string, content: string): ImportRef[] {
   const sf = ts.createSourceFile(path, content, ts.ScriptTarget.Latest, true, scriptKind(path));
   const out: ImportRef[] = [];
+  // Lines are counted as git counts them: TypeScript also breaks on U+2028, U+2029 and a lone CR.
+  const breaks: number[] = [];
+  for (let at = content.indexOf('\n'); at !== -1; at = content.indexOf('\n', at + 1)) breaks.push(at);
+  const lineOf = (offset: number): number => {
+    let low = 0;
+    let high = breaks.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (breaks[mid] < offset) low = mid + 1;
+      else high = mid;
+    }
+    return low + 1;
+  };
   const add = (node: ts.Node, spec: ts.Expression | undefined, typeOnly = false, names: string[] | null = null) => {
     if (!spec || !ts.isStringLiteralLike(spec)) return;
     out.push({
       specifier: spec.text,
-      firstLine: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-      lastLine: sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1,
+      firstLine: lineOf(node.getStart(sf)),
+      lastLine: lineOf(node.getEnd()),
       typeOnly,
       names,
     });
@@ -62,12 +75,20 @@ export function listImports(path: string, content: string): ImportRef[] {
       add(node, node.moduleReference.expression, node.isTypeOnly);
     } else if (ts.isCallExpression(node)) {
       const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
+      const isRequire = /^(require|require\.resolve|module\.require)$/.test(node.expression.getText(sf));
       if ((isDynamicImport || isRequire) && node.arguments.length > 0) add(node, node.arguments[0]);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      add(node, node.argument.literal as ts.Expression, true, []); // a type takes no value
     }
-    ts.forEachChild(node, visit);
   };
-  visit(sf);
+  // A list instead of recursion: a long `'a' + 'b' + ...` nests deeper than the stack allows.
+  const todo: ts.Node[] = [sf];
+  for (let node = todo.pop(); node !== undefined; node = todo.pop()) {
+    visit(node);
+    const children: ts.Node[] = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    for (let i = children.length - 1; i >= 0; i--) todo.push(children[i]);
+  }
   return out;
 }
 
@@ -75,6 +96,7 @@ export function listImports(path: string, content: string): ImportRef[] {
 export function resolveRelative(fromFile: string, specifier: string, changes: ChangeSet): string {
   const base = posix.normalize(posix.join(posix.dirname(fromFile), specifier));
   const jsExt = /\.(m|c)?jsx?$/.exec(base);
+  const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
   let candidates: string[];
   if (jsExt) {
     const stem = base.slice(0, -jsExt[0].length);
@@ -83,7 +105,7 @@ export function resolveRelative(fromFile: string, specifier: string, changes: Ch
   } else if (/\.(m|c)?tsx?$/.test(base)) {
     candidates = [base];
   } else {
-    candidates = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`, base];
+    candidates = [...extensions.map((e) => base + e), ...extensions.map((e) => `${base}/index${e}`), base];
   }
   return candidates.find((c) => changes.readFile(c) !== null) ?? candidates[0];
 }
@@ -158,6 +180,7 @@ export const checkForbidImport: RuleCheck<ForbidImportRule> = (rule, changes) =>
         const which = taken(imp);
         if (which === null) return [];
         if (imp.specifier.startsWith('.')) {
+          if (rule.targets.length === 0 && !rule.transitive) return []; // no repo path could match
           const target = resolveRelative(file.path, imp.specifier, changes);
           if (target === file.path) return [];
           if (forbiddenTarget(target) && !allowedTarget(target)) {

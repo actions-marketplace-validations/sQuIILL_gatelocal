@@ -18,14 +18,17 @@
  * Fail closed: an unreadable rule file or hook input throws, and the CLI exits 2, which blocks
  * the call. Only reads files and runs read-only git commands, like the rest of the CLI.
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { shorten } from './rules/types.js';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import picomatch from 'picomatch';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Config, Rule } from './config.js';
-import { git, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
+import { cleanLine, git, looksUtf16, reallyChanged, repoRoot, statOf, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
 import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
 import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
-import { stagings } from './shell.js';
+import { stagings, type Staging } from './shell.js';
 import { newSince, rememberBefore } from './shellwrites.js';
 
 export type HookMode = 'shadow' | 'rules';
@@ -78,7 +81,7 @@ export function addedBetween(before: string | null, after: string): AddedLine[] 
   n.slice(p, n.length - s).forEach((text, i) => {
     const left = old.get(text) ?? 0;
     if (left > 0) old.set(text, left - 1);
-    else out.push({ line: p + i + 1, text: text.replace(/\r$/, '') });
+    else out.push({ line: p + i + 1, text: cleanLine(text, p + i + 1) });
   });
   return out;
 }
@@ -108,21 +111,37 @@ function applyEdit(content: string, oldString: string, newString: string, all: b
   return content.slice(0, at) + to + content.slice(at + from.length);
 }
 
+/** Whether a relative path leaves the folder it is relative to. A name may start with two dots. */
+function outside(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel);
+}
+
 /** `path` with symlinks resolved, also for a file that does not exist yet (its nearest existing folder). */
-function canonical(path: string): string {
-  if (existsSync(path)) return realpathSync(path);
+function realPath(path: string): string {
+  if (existsSync(path)) return realpathSync.native(path); // the case the disk has, also on macOS
   const parent = dirname(path);
   return parent === path ? path : join(canonical(parent), basename(path));
+}
+
+/** `realPath` with names composed, as git reports them on macOS. */
+function canonical(path: string): string {
+  return process.platform === 'darwin' ? realPath(path).normalize('NFC') : realPath(path);
 }
 
 /** The file a Write/Edit/MultiEdit call targets and its content after the call. */
 function editedFile(tool: string, input: Record<string, unknown>, root: string, cwd: string): { path: string; before: string | null; after: string } | null {
   const abs = str(input, 'file_path');
   const rel = relative(canonical(root), canonical(isAbsolute(abs) ? abs : resolve(cwd, abs)));
-  if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
+  if (outside(rel)) return null; // outside the repository
   const full = join(root, rel);
   const before = existsSync(full) ? readFileSync(full, 'utf8') : null;
   const path = rel.split('\\').join('/');
+  // A Write gives the whole new text, so it is checked as a new file; an edit of UTF-16 cannot be.
+  if (before !== null && looksUtf16(before)) {
+    if (tool === 'Write') return { path, before: null, after: str(input, 'content') };
+    console.error(`gatelocal: not checked (UTF-16 text): ${path}`);
+    return null;
+  }
   if (tool === 'Write') return { path, before, after: str(input, 'content') };
   // An edit that replaces nothing creates the file.
   if (before === null) {
@@ -146,7 +165,7 @@ function workingTreeReader(root: string, override: Map<string, string>): (path: 
   return (path) => {
     if (override.has(path)) return override.get(path) ?? null;
     const full = join(root, path);
-    return existsSync(full) ? readFileSync(full, 'utf8') : null;
+    return statOf(full)?.isFile() ? readFileSync(full, 'utf8') : null;
   };
 }
 
@@ -156,27 +175,44 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
   if (calls.length === 0) return null;
   const files = new Map<string, ChangedFile>();
   for (const call of calls) {
-    let dir = cwd;
-    for (const next of call.dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
-    if (relative(canonical(root), canonical(dir)).startsWith('..')) continue; // another repository
-    // git expands folders and globs the same way for listing as for adding.
-    for (const spec of call.paths.length > 0 ? call.paths : [':/']) {
-      let changed: string[];
-      let untracked: string[] = [];
-      try {
-        changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', spec]);
-        if (call.untracked) {
-          untracked = listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', spec]);
+    const dir = stagingDir(call, cwd);
+    if (ruleRoot(dir, root) !== root) continue; // another repository
+    // `git add ':!x' $UNSET` stages all but x: the variable word goes, unless it was the only one.
+    const known = call.paths.filter((p) => !/^\$(\w+|\{\w+\}|[@*])$/.test(p));
+    const paths = known.some((p) => /^:([!^]|\(exclude)/.test(p)) ? known : call.paths;
+    const specs = paths.length > 0 ? pathspecs({ ...call, paths }, dir) : [':/'];
+    const list = (part: string[]) => {
+      const changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', ...part]);
+      const untracked = call.untracked
+        ? listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', ...part])
+        : [];
+      let modified: Set<string> | null = null; // null: every listed file counts
+      if (changed.includes('M')) {
+        try {
+          modified = reallyChanged(dir, ['--', ...part]);
+        } catch {
+          // git could not read a file (no access): the command may make it readable and stage all.
         }
-      } catch {
-        continue; // outside the repository: git refuses to add it too
       }
       for (let i = 0; i + 1 < changed.length; i += 2) {
+        if (changed[i] === 'M' && modified !== null && !modified.has(changed[i + 1])) continue;
         const status = changed[i] === 'D' ? 'deleted' : changed[i] === 'A' ? 'added' : 'modified';
         files.set(changed[i + 1], { path: changed[i + 1], status, added: [] });
       }
       for (const path of untracked) files.set(path, { path, status: 'added', added: [] });
-    }
+    };
+    // All at once, so an exclusion (`:!.env`) applies to the others. A refused one (outside the
+    // repository) is found by halving: a process per path would outlast the hook's time.
+    const listAll = (part: string[]): void => {
+      try {
+        list(part);
+      } catch {
+        if (part.length === 1) return; // git refuses to add it too
+        listAll(part.slice(0, part.length >> 1));
+        listAll(part.slice(part.length >> 1));
+      }
+    };
+    for (let i = 0; i < specs.length; i += 500) listAll(specs.slice(i, i + 500));
   }
   return [...files.values()];
 }
@@ -193,20 +229,134 @@ function targetPath(input: HookInput): string | null {
     : null;
 }
 
-/**
- * The repository the call changes: the one holding the written file (a worktree or another
- * checkout may differ from the agent's folder), else the agent's. Null when there is none.
- */
-export function callRoot(input: HookInput): string | null {
-  const file = targetPath(input);
-  if (file === null) return repoRoot(input.cwd);
-  let dir = dirname(file);
-  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+/** The repository holding `path`, which need not exist yet; null outside git. */
+function rootOf(path: string): string | null {
+  let dir = path;
+  while (!(existsSync(dir) && statSync(dir).isDirectory()) && dirname(dir) !== dir) dir = dirname(dir);
   try {
     return repoRoot(dir);
-  } catch {
-    return null;
+  } catch (error) {
+    const said = String((error as { stderr?: string }).stderr);
+    if (/not a git repository|must be run in a work tree/.test(said)) return null;
+    throw error; // a repository git cannot read is not one without rules
   }
+}
+
+/**
+ * The repository whose rules apply to `path`: the nearest folder above it with `.git`. One nested
+ * inside `outer` without its own rule file stays `outer`'s. Looks at the file system only, so a
+ * patch of many files starts no process per file.
+ */
+function ruleRoot(path: string, outer: string): string | null {
+  const top = canonical(outer);
+  for (let dir = canonical(path); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) {
+      if (dir === top) return outer;
+      const nested = !outside(relative(top, dir));
+      if (!nested || existsSync(join(dir, 'gatelocal.yml'))) return dir;
+    }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
+/** The folder a shell call starts in; Codex and Cursor may name one. */
+function shellDir(input: HookInput): string {
+  const dir = input.tool_input.cwd;
+  return typeof dir === 'string' && dir !== '' ? resolve(input.cwd, dir) : input.cwd;
+}
+
+/** `~` as the shell reads an unquoted one. */
+function home(path: string, expands: Set<string>): string {
+  return expands.has(path) && (path === '~' || path.startsWith('~/')) ? homedir() + path.slice(1) : path;
+}
+
+/** Where one `git add` / `git commit` of a command line runs. */
+function stagingDir(call: Staging, start: string): string {
+  let dir = start;
+  for (const next of call.dirs.map((d) => home(d, call.expands))) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
+  return dir;
+}
+
+/** The names in a folder; none when it is not one or cannot be read, as the shell finds none. */
+function names(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+}
+
+/** What the shell makes of a glob: names in one folder per part, no dotfiles for `*`; itself if none. */
+function expandGlob(pattern: string, dir: string): string[] {
+  const absolute = pattern.startsWith('/');
+  let found = [absolute ? '/' : ''];
+  for (const part of pattern.split('/').filter((p) => p !== '')) {
+    if (!/[*?[]/.test(part)) {
+      found = found.map((f) => (f === '' || f === '/' ? f + part : `${f}/${part}`));
+      continue;
+    }
+    const fits = picomatch(part.replace(/\[!/g, '[^').replace(/^!/, '\\!'), { dot: false, noglobstar: true });
+    found = found.flatMap((f) => {
+      return names(resolve(dir, f === '' ? '.' : f))
+        .filter((name) => fits(name))
+        .map((name) => (f === '' || f === '/' ? f + name : `${f}/${name}`));
+    });
+    if (found.length > 2000) return [pattern];
+  }
+  const real = found.filter((f) => {
+    try {
+      return lstatSync(resolve(dir, f), { throwIfNoEntry: false }) !== undefined; // a dangling link too
+    } catch {
+      return false; // a plain file where a folder is expected, a link loop, no access
+    }
+  });
+  return real.length > 0 ? real : [pattern];
+}
+
+/** The pathspecs git receives, with the shell's own expansion done. */
+function pathspecs(call: Staging, dir: string): string[] {
+  return call.paths.flatMap((spec) => {
+    if (!call.expands.has(spec)) return [spec];
+    const path = home(spec, call.expands);
+    // zsh recurses on `**` as git's own pattern does, so that one is left to git.
+    return /[*?[]/.test(path) && !path.includes('**') ? expandGlob(path, dir) : [path];
+  });
+}
+
+/**
+ * Every repository the call changes, the agent's own first. A written file has one. A shell call
+ * or a patch always includes the agent's repository, plus each other one (a worktree, a nested or
+ * a neighbouring checkout) that a `git add` / `git commit` runs in or a patched file belongs to.
+ */
+export function callRoots(input: HookInput): string[] {
+  const target = targetPath(input);
+  if (target !== null) {
+    const root = rootOf(target);
+    return root === null ? [] : [root];
+  }
+  const own = agentRoot(input);
+  const places: string[] = [];
+  const command = input.tool_input.command;
+  if (typeof command === 'string' && input.tool_name === 'Bash') {
+    const start = shellDir(input);
+    places.push(start, ...stagings(command).map((call) => stagingDir(call, start)));
+  } else if (typeof command === 'string' && input.tool_name === 'apply_patch' && command.includes('*** Begin Patch')) {
+    for (const op of parsePatch(command)) {
+      places.push(resolve(input.cwd, op.path));
+      if (op.op === 'update' && op.moveTo !== null) places.push(resolve(input.cwd, op.moveTo));
+    }
+  }
+  const roots = places.map((place) => ruleRoot(place, own ?? place)).filter((root): root is string => root !== null);
+  return [...new Set(own === null ? roots : [own, ...roots])];
+}
+
+/**
+ * The repository the agent works in: the one its shell is in, or the project's when the shell is
+ * outside every repository. Fails, and so blocks the call, when git cannot say.
+ */
+export function agentRoot(input: HookInput): string | null {
+  const project = process.env.CLAUDE_PROJECT_DIR;
+  return rootOf(input.cwd) ?? (project ? rootOf(project) : null);
 }
 
 /** Whether the call does nothing but write `file`: how an agent repairs a broken rule file. */
@@ -224,7 +374,8 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
   const files = new Map<string, ChangedFile>();
   const locate = (path: string): string | null => {
     const rel = relative(canonical(root), canonical(resolve(cwd, path))).split('\\').join('/');
-    return rel.startsWith('..') || isAbsolute(rel) ? null : rel; // outside the repository
+    if (outside(rel)) return null; // outside the repository
+    return ruleRoot(resolve(cwd, path), root) === root ? rel : null; // else a nested repository's file
   };
   const onDisk = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null);
   for (const op of parsePatch(patch)) {
@@ -254,9 +405,7 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
 }
 
 /** Runs the rules that apply to this tool call. */
-export function checkToolCall(config: Config, input: HookInput): { ref: string; findings: Violation[] } | null {
-  const root = callRoot(input);
-  if (root === null) return null;
+export function checkToolCall(config: Config, input: HookInput, root: string): { ref: string; findings: Violation[] } | null {
   const ref = `hook:${input.tool_name}`;
   let changes: ChangeSet;
   let kinds: ReadonlyArray<Rule['kind']>;
@@ -274,8 +423,7 @@ export function checkToolCall(config: Config, input: HookInput): { ref: string; 
     changes = { ref, files: patched.files, readFile: workingTreeReader(root, patched.content) };
     kinds = LINE_KINDS;
   } else if (input.tool_name === 'Bash') {
-    const dir = typeof input.tool_input.cwd === 'string' && input.tool_input.cwd !== '' ? resolve(input.cwd, input.tool_input.cwd) : input.cwd;
-    const staged = stagedByCommand(str(input.tool_input, 'command'), root, dir);
+    const staged = stagedByCommand(str(input.tool_input, 'command'), root, shellDir(input));
     if (!staged) return null;
     changes = { ref, files: staged, readFile: workingTreeReader(root, new Map()) };
     kinds = STAGING_KINDS;
@@ -288,23 +436,45 @@ export function checkToolCall(config: Config, input: HookInput): { ref: string; 
 
 function reason(findings: Violation[]): string {
   return findings
-    .map((v) => `GateLocal [${v.rule}] ${v.path}${v.line ? `:${v.line}` : ''}: ${v.message} (${v.source}). Found: ${v.detail}`)
+    .map((v) => `GateLocal [${v.rule}] ${v.path}${v.line ? `:${v.line}` : ''}: ${v.message} (${v.source}). Found: ${shorten(v.detail)}`)
     .join('\n');
 }
 
-/** Checks one tool call, logs its findings, and decides whether it runs. */
-export function runHook(config: Config, input: HookInput, mode: HookMode, now = new Date(), shellWrites = false): HookResult {
+/** One answer for a call checked against several repositories. */
+export function mergeResults(results: HookResult[]): HookResult {
+  const join = (texts: Array<string | null>) => {
+    const said = texts.filter((t): t is string => t !== null);
+    return said.length > 0 ? said.join('\n') : null;
+  };
+  const deny = join(results.map((r) => r.deny));
+  const after = results.find((r) => r.after)?.after;
+  return {
+    findings: results.flatMap((r) => r.findings),
+    deny,
+    warn: deny === null ? join(results.map((r) => r.warn)) : null,
+    ...(after ? { after } : {}),
+  };
+}
+
+/** Checks one tool call against one repository it changes, logs its findings, and decides whether it runs. */
+export function runHook(
+  config: Config,
+  input: HookInput,
+  mode: HookMode,
+  now = new Date(),
+  shellWrites = false,
+  root: string | null = callRoots(input)[0] ?? null
+): HookResult {
   const silent = { findings: [], deny: null, warn: null };
   const event = input.hook_event_name ?? 'PreToolUse';
   const after = event === 'PostToolUse' || event === 'PostToolUseFailure' ? event : undefined;
   if (after === undefined && event !== 'PreToolUse') return silent;
   const shell = shellWrites && !input.cursor && input.tool_name === 'Bash';
   if (after !== undefined && !shell) return silent;
-  const root = callRoot(input);
   if (root === null) return silent;
   const id = input.tool_use_id ?? String(input.tool_input.command);
   let result: { ref: string; findings: Violation[] } | null;
-  if (after === undefined) result = checkToolCall(config, input);
+  if (after === undefined) result = checkToolCall(config, input, root);
   else {
     const found = newSince(config, root, id);
     result = found === null ? null : { ref: 'hook:shell', findings: found };
@@ -326,7 +496,6 @@ export function runHook(config: Config, input: HookInput, mode: HookMode, now = 
     }
   }
   if (!result || result.findings.length === 0) return unchecked === null ? silent : { ...silent, warn: unchecked };
-  if (!result || result.findings.length === 0) return silent;
   recordRun(logPath(root), result.ref, result.findings, now);
   const done = (text: string | null) => (text === null || after === undefined ? text : `These lines appeared while the command ran, so they are already written. Fix what it wrote (another call running at the same time may have written some).\n${text}`);
   return { findings: result.findings, deny: done(deny), warn: done(deny === null ? said('warn') : null), ...(after ? { after } : {}) };
