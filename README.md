@@ -322,8 +322,9 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
  
   `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
   for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
-- The rule file defaults to `gatelocal.yml` at the root of the repository the call changes: the
-  one that holds the written file (another checkout or a worktree), else the one the agent works in.
+- The rule file defaults to `gatelocal.yml` at the root of each repository the call changes: the
+  one that holds a written file (another checkout or a worktree); for a shell call or a patch, the
+  agent's and every other one it stages or patches.
 - A call that only writes the rule file is let through when that file is broken, so the agent can
   repair it.
 
