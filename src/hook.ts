@@ -24,7 +24,7 @@ import type { Config, Rule } from './config.js';
 import { git, repoRoot, type AddedLine, type ChangeSet, type ChangedFile } from './diff.js';
 import { logPath, recordRun } from './log.js';
 import { applyChunks, parsePatch } from './patch.js';
-import { checkRule, type Violation } from './rules/index.js';
+import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
 import { stagings } from './shell.js';
 import { newSince, rememberBefore } from './shellwrites.js';
 
@@ -51,7 +51,6 @@ export interface HookResult {
   after?: 'PostToolUse' | 'PostToolUseFailure';
 }
 
-const LINE_KINDS: ReadonlyArray<Rule['kind']> = ['forbid-import', 'forbid-added-pattern', 'require-alongside'];
 const STAGING_KINDS: ReadonlyArray<Rule['kind']> = ['forbid-staged-path'];
 
 function lines(text: string): string[] {

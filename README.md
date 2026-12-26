@@ -32,8 +32,9 @@ every commit against it, on your machine:
   would have caught; `mark` and `stats` track how many findings were real.
 - **Rules that test themselves.** Each rule can carry examples it must flag or allow; a rule file
   whose examples fail is rejected. `coverage` lists the instructions no rule checks yet.
-- **Also before the agent acts.** `hook` checks a coding agent's tool call (an edit, a `git add`)
-  with the same rules, first only logging what it would have blocked.
+- **Also while the agent works.** `hook` checks a coding agent's edit or `git add` before it
+  happens and, in Claude Code and Codex, what a shell command wrote right after it, with the same
+  rules; first it only logs. `setup` registers it.
 
 Status: early (0.6.0).
 
@@ -83,7 +84,7 @@ gatelocal test [--config FILE]
 gatelocal coverage [--repo DIR] [--config FILE] [--base REF] [--strict]
 gatelocal baseline [--repo DIR] [--config FILE] [--commit REF] [--out FILE]
 gatelocal weaken --base REF [--repo DIR] [--config FILE]
-gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor]
+gatelocal hook [--config FILE] [--mode shadow|rules] [--agent claude|codex|cursor] [--shell-writes]
 gatelocal mark <id> hit|false [--repo DIR]
 gatelocal stats [--repo DIR]
 gatelocal setup [--agent claude,codex,cursor] [--mode shadow|rules]
@@ -217,7 +218,9 @@ they happen (see below). With any other agent, use the pre-commit hook
 and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
 
 In a project with a local install, one command writes the entries below. It keeps what the
-files already hold, adds nothing twice, and leaves a file it cannot read alone:
+files already hold, adds nothing twice, and leaves a file it cannot read alone. A gatelocal hook
+registered earlier is brought up to date: `--shell-writes` is added, and the mode changes when you
+pass `--mode`.
 
 ```bash
 npx gatelocal setup --agent claude,codex,cursor
@@ -311,7 +314,9 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,
   `warn` lets it run and adds the reason to the agent's context (not in Cursor), `shadow` only logs.
-- A broken rule file or unreadable input exits with 2, which all three treat as a block.
+- Before a call, a broken rule file or unreadable input exits with 2, which all three treat as a
+  block. After a call nothing exits with 2: the agent is told what went unchecked.
+ 
   `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
   for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
 - The rule file defaults to `gatelocal.yml` at the root of the repository the call changes: the
@@ -477,7 +482,8 @@ optional `npm run eval:packs` script clones public repositories from GitHub.
 
 All of them, because it checks git commits, not the agent. It does not matter whether a change
 came from Claude Code, Codex, Cursor, Copilot or a person. Claude Code, Codex and Cursor can
-also check a change before it is made, see [As an agent hook](#as-an-agent-hook).
+also check a change before it is made, and Claude Code and Codex what a shell command wrote, see
+[As an agent hook](#as-an-agent-hook).
 
 ### How is it different from ESLint or another linter?
 
@@ -493,12 +499,13 @@ into checks, lints those files for instructions no rule covers, and checks added
 time. Its strength is the other end: it blocks shell commands, file writes and MCP calls inside
 nine coding agents before they run. If that is what you need, use Ratchet.
 
-GateLocal stays at the commit and is built around two things Ratchet's README and guide do not
-describe (as of December 2026; they list an AST engine as not built): rules about how files
-relate, such as files that must change together and relative imports resolved to the file they
-point at, and a verdict on every single finding
-(`mark` it real or false, `report` the totals per rule), so a rule blocks only once its record
-shows it catches real problems.
+GateLocal is built around two things Ratchet's README and guide do not describe (as of 26
+December 2026; they list an AST engine as not built): rules about how files relate, such as files
+that must change together and relative imports resolved to the file they point at, and a verdict
+on every single finding (`mark` it real or false, `report` and `stats` the totals per rule), so a
+rule blocks only once its record shows it catches real problems. Its agent hook covers three
+agents. For shell commands it does not predict the written files from the command text: it
+compares the working folder before and after the command, so it reports rather than blocks.
 
 ### Can it generate the rule file from AGENTS.md?
 

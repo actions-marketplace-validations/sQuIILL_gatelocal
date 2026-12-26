@@ -31,3 +31,6 @@ export function runRules(config: Config, changes: ChangeSet): Violation[] {
     .flatMap((rule) => checkRule(rule, changes))
     .sort((a, b) => a.path.localeCompare(b.path) || (a.line ?? 0) - (b.line ?? 0));
 }
+
+/** Kinds that judge added lines alone, so the agent hook can run them on one edit or command. */
+export const LINE_KINDS: ReadonlyArray<Rule['kind']> = ['forbid-import', 'forbid-added-pattern', 'require-alongside'];

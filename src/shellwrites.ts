@@ -9,9 +9,7 @@ import { dirname, join } from 'node:path';
 import type { Config } from './config.js';
 import { headOrEmpty, workingChanges } from './diff.js';
 import { logPath } from './log.js';
-import { checkRule, type Violation } from './rules/index.js';
-
-const LINE_KINDS: ReadonlyArray<string> = ['forbid-import', 'forbid-added-pattern', 'require-alongside'];
+import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
 
 type Seen = Pick<Violation, 'rule' | 'path' | 'detail'>;
 
