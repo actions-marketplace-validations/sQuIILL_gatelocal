@@ -391,10 +391,12 @@ const NOT_A_FILE =
  * Word by word: one pattern over all the flags backtracks exponentially.
  */
 function scriptName(rest: string): string | null {
-  const words = rest.split('`')[0].split(' ').filter((w) => w !== '');
+  const words = rest.split('`')[0].replace(/"[^"]*"|'[^']*'/g, 'quoted').split(' ').filter((w) => w !== '');
   for (let i = 0; i < words.length; i++) {
     if (words[i] === '-w' || words[i] === '--workspace' || words[i] === '--prefix') i++;
-    else if (!words[i].startsWith('-')) return /^[\w:.@/][\w:.@/-]*<?/.exec(words[i])?.[0] ?? null;
+    else if (words[i].startsWith('-')) {
+      if (!/^--?[\w-]+(=\S*)?$/.test(words[i])) return null; // punctuation: prose, not a command
+    } else return /^[\w:.@/][\w:.@/-]*<?/.exec(words[i])?.[0] ?? null;
   }
   return null;
 }

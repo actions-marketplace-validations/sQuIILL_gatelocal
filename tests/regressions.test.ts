@@ -625,3 +625,15 @@ describe('third check', () => {
     expect(Date.now() - started).toBeLessThan(500);
   });
 });
+
+it('keeps the other changes when git cannot read one file', () => {
+  repo.write('a.txt', '1\n').write('other.txt', '1\n').commit('one').write('a.txt', '2\n');
+  chmodSync(join(repo.dir, 'other.txt'), 0o000);
+  const staged = stagedByCommand('chmod 644 other.txt && git add -A', repo.dir, repo.dir)?.map((f) => f.path);
+  chmodSync(join(repo.dir, 'other.txt'), 0o644);
+  expect(staged).toContain('a.txt');
+  expect(stagedByCommand("git add $@ ':(exclude)src'", repo.dir, repo.dir)?.map((f) => f.path)).toContain('a.txt');
+  repo.write('package.json', '{}');
+  const env = diskEnv(repo.dir, () => false, ['package.json']);
+  expect(staleReferences('A.md', 'npm run -s, then go; (npm run --silent) which; npm run - lists scripts', env)).toEqual([]);
+});

@@ -178,17 +178,24 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
     const dir = stagingDir(call, cwd);
     if (ruleRoot(dir, root) !== root) continue; // another repository
     // `git add ':!x' $UNSET` stages all but x: the variable word goes, unless it was the only one.
-    const known = call.paths.filter((p) => !/^\$\{?\w+\}?$/.test(p));
-    const paths = known.some((p) => /^:[!^]/.test(p)) ? known : call.paths;
+    const known = call.paths.filter((p) => !/^\$(\w+|\{\w+\}|[@*])$/.test(p));
+    const paths = known.some((p) => /^:([!^]|\(exclude)/.test(p)) ? known : call.paths;
     const specs = paths.length > 0 ? pathspecs({ ...call, paths }, dir) : [':/'];
     const list = (part: string[]) => {
       const changed = listNul(dir, ['diff', '--name-status', '--no-renames', '-z', '--', ...part]);
       const untracked = call.untracked
         ? listNul(dir, ['ls-files', '-z', '--full-name', '--others', ...(call.force ? [] : ['--exclude-standard']), '--', ...part])
         : [];
-      const modified = changed.includes('M') ? reallyChanged(dir, ['--', ...part]) : new Set<string>();
+      let modified: Set<string> | null = null; // null: every listed file counts
+      if (changed.includes('M')) {
+        try {
+          modified = reallyChanged(dir, ['--', ...part]);
+        } catch {
+          // git could not read a file (no access): the command may make it readable and stage all.
+        }
+      }
       for (let i = 0; i + 1 < changed.length; i += 2) {
-        if (changed[i] === 'M' && !modified.has(changed[i + 1])) continue;
+        if (changed[i] === 'M' && modified !== null && !modified.has(changed[i + 1])) continue;
         const status = changed[i] === 'D' ? 'deleted' : changed[i] === 'A' ? 'added' : 'modified';
         files.set(changed[i + 1], { path: changed[i + 1], status, added: [] });
       }
