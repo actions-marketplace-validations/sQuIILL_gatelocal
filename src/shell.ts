@@ -19,10 +19,18 @@ function withoutHereDocuments(text: string): string {
   let kept = '';
   let line = lines[0];
   for (let i = 0; i < lines.length; ) {
-    const start = /<<-?\s*(['"]?)(\w+)\1/.exec(line);
-    const end = start ? ends.get(start[2]) : undefined;
-    while (end && end.next < end.at.length && end.at[end.next] <= i) end.next++;
-    if (start && end && end.next < end.at.length) {
+    // The first `<<word` of the line with an end word further down: one in quotes usually has none.
+    let start: RegExpExecArray | undefined;
+    let end: { at: number[]; next: number } | undefined;
+    for (const found of line.matchAll(/<<-?\s*(['"]?)(\w+)\1/g)) {
+      end = ends.get(found[2]);
+      while (end && end.next < end.at.length && end.at[end.next] <= i) end.next++;
+      if (end && end.next < end.at.length) {
+        start = found;
+        break;
+      }
+    }
+    if (start && end) {
       kept += line.slice(0, start.index) + line.slice(start.index + start[0].length);
       i = end.at[end.next];
       line = lines[i].replace(/^\s*\w+/, ''); // what follows the end word, such as `)`

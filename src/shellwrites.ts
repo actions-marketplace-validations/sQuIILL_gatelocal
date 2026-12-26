@@ -22,7 +22,8 @@ function findings(config: Config, root: string): Violation[] {
 
 /** One snapshot per call id; agents may run several commands at once. */
 function snapshotPath(root: string, id: string): string {
-  const name = createHash('sha256').update(id).digest('hex').slice(0, 16);
+  // Worktrees share the log folder, and one command may be checked in several.
+  const name = createHash('sha256').update(`${root}\0${id}`).digest('hex').slice(0, 16);
   return join(dirname(logPath(root)), 'shell', `${name}.json`);
 }
 

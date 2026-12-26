@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
 import { commitChanges, stagedChanges } from '../src/diff.js';
@@ -254,4 +254,76 @@ rules:
     stagings(Array.from({ length: 6000 }, (_, i) => `cat <<W${i}`).join('\n') + '\n'.repeat(50000));
     expect(Date.now() - started).toBeLessThan(2000);
   });
+});
+
+describe('worktrees, nested repositories and failures', () => {
+  const RULES = `version: 1
+rules:
+  - { id: fix, kind: forbid-added-pattern, files: ['**/*.txt', '**/*.js'], pattern: 'FIXME', message: m, source: 'A.md:1' }
+  - { id: env, kind: forbid-staged-path, files: ['**/.env'], message: m, source: 'A.md:1' }
+`;
+  const CLI = resolve(__dirname, '../src/cli.ts');
+  const TSX = resolve(__dirname, '../node_modules/.bin/tsx');
+  const hook = (event: object, extra: string[] = []) =>
+    spawnSync(TSX, [CLI, 'hook', '--mode', 'rules', ...extra], { cwd: repo.dir, input: JSON.stringify(event), encoding: 'utf8' });
+
+  it('keeps one before-call record per worktree', () => {
+    repo.write('gatelocal.yml', RULES).commit('rules');
+    const wt = `${repo.dir}-wt`;
+    repo.git('worktree', 'add', '-q', wt);
+    try {
+      repo.write('old.txt', 'FIXME old\n');
+      const call = { cwd: repo.dir, tool_name: 'Bash', tool_use_id: 'w', tool_input: { command: `git -C ${wt} add -A` } };
+      hook(call, ['--shell-writes']);
+      expect(hook({ ...call, hook_event_name: 'PostToolUse' }, ['--shell-writes']).stdout).toBe('');
+    } finally {
+      repo.git('worktree', 'remove', '--force', wt);
+    }
+  });
+
+  it('keeps a nested repository without a rule file under the outer rules', () => {
+    repo.write('gatelocal.yml', RULES).write('sub/.env', 'K=1\n');
+    spawnSync('git', ['init', '-q'], { cwd: join(repo.dir, 'sub') });
+    expect(hook({ cwd: repo.dir, tool_name: 'Bash', tool_input: { command: 'cd sub && git add .env' } }).stdout).toContain('deny');
+    const patch = '*** Begin Patch\n*** Add File: sub/x.js\n+// FIXME\n*** End Patch';
+    expect(hook({ cwd: repo.dir, tool_name: 'apply_patch', tool_input: { command: patch } }).stdout).toContain('deny');
+  });
+
+  it('refuses the call when git cannot read the agent’s repository', () => {
+    repo.write('gatelocal.yml', RULES);
+    appendFileSync(join(repo.dir, '.git/config'), 'garbage [\n');
+    const patch = '*** Begin Patch\n*** Add File: x.js\n+// FIXME\n*** End Patch';
+    expect(hook({ cwd: repo.dir, tool_name: 'apply_patch', tool_input: { command: patch } }).status).toBe(2);
+  });
+
+  it('reports what the command wrote when another repository has a broken rule file', () => {
+    const dep = new TempRepo();
+    try {
+      repo.write('gatelocal.yml', RULES);
+      dep.write('gatelocal.yml', RULES);
+      const call = { cwd: repo.dir, tool_name: 'Bash', tool_use_id: 'b', tool_input: { command: `echo x && git -C ${dep.dir} add -A` } };
+      hook(call, ['--shell-writes']);
+      repo.write('n.txt', 'FIXME\n');
+      dep.write('gatelocal.yml', 'broken: [');
+      const out = hook({ ...call, hook_event_name: 'PostToolUse' }, ['--shell-writes']).stdout;
+      expect(out).toContain('n.txt');
+      expect(out).toContain('could not check everything');
+    } finally {
+      dep.remove();
+    }
+  });
+
+  it('finds a later here-document when an earlier mark on the line has no end', () => {
+    const line = 'echo "<<TAG"; cat > n.md <<EOF\nit\'s done\nEOF\ngit add .env';
+    expect(stagings(line)).toMatchObject([{ paths: ['.env'] }]);
+    expect(stagings('echo "<<TAG"; cat <<EOF\ngit add .env\nEOF\nls')).toEqual([]);
+  });
+});
+
+it('adds setup flags to the gatelocal command, not to one chained after it', () => {
+  const command = 'node_modules/.bin/gatelocal hook 2>&1; ./other.sh';
+  repo.write('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } }));
+  setupHooks(repo.dir, ['claude'], 'rules');
+  const { hooks } = JSON.parse(readFileSync(join(repo.dir, '.claude/settings.json'), 'utf8'));
+  expect(hooks.PreToolUse[0].hooks[0].command).toMatch(/hook 2>&1 --mode rules --shell-writes; \.\/other\.sh$/);
 });

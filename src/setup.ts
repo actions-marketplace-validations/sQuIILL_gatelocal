@@ -72,6 +72,16 @@ function modeOf(hooks: unknown): HookMode | undefined {
   return found as HookMode | undefined;
 }
 
+/** `flag` added to the gatelocal command, before any command chained after it. */
+function addFlag(command: string, flag: string): string {
+  const at = GATELOCAL_HOOK.exec(command)!;
+  const rest = command.slice(at.index + at[0].length);
+  // `2>&1` is a redirection, not the end of the command.
+  const chained = /\s*(?:;|&&|\||&\s*$)/.exec(rest);
+  const end = chained ? at.index + at[0].length + chained.index : command.length;
+  return `${command.slice(0, end)} ${flag}${command.slice(end)}`;
+}
+
 /**
  * Brings gatelocal entries already there up to date: the mode when one was asked for,
  * `--shell-writes` and a path that works from any folder where the agent supports them, and the
@@ -90,11 +100,11 @@ function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agen
   if (own(value)) {
     let next = value.command as string;
     if (mode !== undefined) {
-      next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : `${next} --mode ${mode}`;
+      next = /--mode[ =]\w+/.test(next) ? next.replace(/--mode[ =]\w+/, `--mode ${mode}`) : addFlag(next, `--mode ${mode}`);
     }
     if (agent !== 'cursor') {
       next = next.replace(/^(\.\/)?node_modules\/\.bin\/gatelocal\b/, () => BIN);
-      if (!next.includes('--shell-writes')) next = `${next} --shell-writes`;
+      if (!next.includes('--shell-writes')) next = addFlag(next, '--shell-writes');
     }
     value.command = next;
   } else if (inner !== null && inner.length > 0 && inner.every(own)) {

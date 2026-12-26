@@ -157,8 +157,7 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
   const files = new Map<string, ChangedFile>();
   for (const call of calls) {
     const dir = stagingDir(call.dirs, cwd);
-    const found = rootOf(dir);
-    if (found === null || canonical(found) !== canonical(root)) continue; // another repository
+    if (ruleRoot(dir, root) !== root) continue; // another repository
     // git expands folders and globs the same way for listing as for adding.
     for (const spec of call.paths.length > 0 ? call.paths : [':/']) {
       let changed: string[];
@@ -204,6 +203,23 @@ function rootOf(path: string): string | null {
   }
 }
 
+/**
+ * The repository whose rules apply to `path`: the nearest folder above it with `.git`. One nested
+ * inside `outer` without its own rule file stays `outer`'s. Looks at the file system only, so a
+ * patch of many files starts no process per file.
+ */
+function ruleRoot(path: string, outer: string): string | null {
+  const top = canonical(outer);
+  for (let dir = canonical(path); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) {
+      if (dir === top) return outer;
+      const nested = !relative(top, dir).startsWith('..') && !isAbsolute(relative(top, dir));
+      if (!nested || existsSync(join(dir, 'gatelocal.yml'))) return dir;
+    }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 /** The folder a shell call starts in; Codex and Cursor may name one. */
 function shellDir(input: HookInput): string {
   const dir = input.tool_input.cwd;
@@ -228,7 +244,9 @@ export function callRoots(input: HookInput): string[] {
     const root = rootOf(target);
     return root === null ? [] : [root];
   }
-  const places = [input.cwd];
+  // Fails, and so blocks the call, when git cannot say where the agent is.
+  const own = repoRoot(input.cwd);
+  const places: string[] = [];
   const command = input.tool_input.command;
   if (typeof command === 'string' && input.tool_name === 'Bash') {
     const start = shellDir(input);
@@ -239,8 +257,8 @@ export function callRoots(input: HookInput): string[] {
       if (op.op === 'update' && op.moveTo !== null) places.push(resolve(input.cwd, op.moveTo));
     }
   }
-  const roots = places.map(rootOf).filter((root): root is string => root !== null);
-  return [...new Set(roots)];
+  const roots = places.map((place) => ruleRoot(place, own)).filter((root): root is string => root !== null);
+  return [...new Set([own, ...roots])];
 }
 
 /** Whether the call does nothing but write `file`: how an agent repairs a broken rule file. */
@@ -259,8 +277,7 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
   const locate = (path: string): string | null => {
     const rel = relative(canonical(root), canonical(resolve(cwd, path))).split('\\').join('/');
     if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
-    const found = rootOf(resolve(cwd, path));
-    return found !== null && canonical(found) === canonical(root) ? rel : null; // else a nested repository's file
+    return ruleRoot(resolve(cwd, path), root) === root ? rel : null; // else a nested repository's file
   };
   const onDisk = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null);
   for (const op of parsePatch(patch)) {

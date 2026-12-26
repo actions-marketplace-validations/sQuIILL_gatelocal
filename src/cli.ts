@@ -291,28 +291,35 @@ function topFolder(dir: string): string {
 /** Checks one hooked call with the rule file of each repository it changes. */
 function runHookCommand(input: HookInput, mode: HookMode, agent: Agent, explicit: string | null, shellWrites: boolean): number {
   if (input.hook_event_name === 'CursorAfter') return allow(agent);
-  const own = callRoots({ ...input, tool_name: '', tool_input: {} })[0];
+  const after = input.hook_event_name?.startsWith('PostToolUse') ?? false;
   const results: HookResult[] = [];
+  const failures: Error[] = [];
   for (const root of callRoots(input)) {
     // The rule file defaults to gatelocal.yml at the root of the repository. Another repository
     // than the agent's without one has no rules; the agent's own must have it.
     const hookConfig = explicit ?? resolve(root, 'gatelocal.yml');
     if (explicit === null && !existsSync(hookConfig)) {
       // After a call, a missing rule file means the command itself removed it or left the project.
-      if (root !== own || input.hook_event_name?.startsWith('PostToolUse')) continue;
+      if (after || root !== repoRoot(input.cwd)) continue;
     }
-    let config: Config;
     try {
-      config = loadCheckedConfig(hookConfig);
+      results.push(runHook(loadCheckedConfig(hookConfig), input, mode, new Date(), shellWrites, root));
     } catch (error) {
       // Refusing this too would leave the agent no way to repair the rule file.
-      if (!writesOnly(input, hookConfig)) throw error;
-      console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
-      continue;
+      if (writesOnly(input, hookConfig)) console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
+      else failures.push(error as Error);
     }
-    results.push(runHook(config, input, mode, new Date(), shellWrites, root));
   }
-  const output = hookOutput(mergeResults(results), agent);
+  const merged = mergeResults(results);
+  if (failures.length > 0) {
+    // Before a call this refuses it. After one, what was found elsewhere must still reach the agent.
+    const said = merged.deny ?? merged.warn;
+    if (!after || said === null) throw failures[0];
+    const text = `${said}\nGateLocal could not check everything: ${failures[0].message}`;
+    if (merged.deny !== null) merged.deny = text;
+    else merged.warn = text;
+  }
+  const output = hookOutput(merged, agent);
   if (output) console.log(JSON.stringify(output));
   return 0;
 }
