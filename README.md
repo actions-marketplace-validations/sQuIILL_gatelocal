@@ -36,7 +36,7 @@ every commit against it, on your machine:
   happens and, in Claude Code and Codex, what a shell command wrote right after it, with the same
   rules; first it only logs. `setup` registers it.
 
-Status: early (0.6.0).
+Status: early (0.6.1).
 
 ## Example
 
@@ -57,7 +57,7 @@ GateLocal: 1 finding(s) in commit cddce603250f
 Requires Node.js 20.6 or newer and `git`.
 
 ```bash
-npm install --save-dev gatelocal   # in the repository you want to check
+npm install --save-dev gatelocal   # in the repository you want to check; then run it as `npx gatelocal`
 npx gatelocal check
 ```
 
@@ -95,12 +95,13 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
 - `check` checks the staged changes, one commit against its first parent with `--commit`, or
   everything the current branch adds on top of `REF` with `--base` (from their merge base).
   It exits with 1 when a rule with level `enforce` has findings, unless `--report-only` is
-  given. The rule file defaults to `gatelocal.yml` in the repository root. `--format json`
+  given. The rule file defaults to `gatelocal.yml` in the current folder, else in the repository root. `--format json`
   (or `--json`) prints machine-readable output, `github` prints GitHub Actions annotations and
   `sarif` prints SARIF 2.1.0 for code scanning. `--baseline FILE` leaves out findings the
   baseline already lists.
-- `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other
-  command runs them too and stops with exit code 2 when one fails.
+- `test` runs the examples (`tests:`) of every rule and lists rules that have none. Every other command
+  that loads the rule file (`check`, `coverage`, `baseline`, `weaken`, `hook`, `stats`, `backtest`)
+  runs them too and stops with exit code 2 when one fails.
 - `coverage` reads the documents the rules cite, and the rule files of coding agents that no
   rule cites yet: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `QWEN.md`, `WARP.md`,
   `.github/copilot-instructions.md`, `.cursor/rules/`, `.windsurfrules`, `.clinerules`,
@@ -109,8 +110,8 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   are skipped). It splits them into sentences and lists the
   instructions (sentences with never, always, must, required, only, every, do not or don't, or
   the Polish nigdy, zawsze, tylko, musi, trzeba, wymaga, każdy, nie wolno, zabronione, zakaz,
-  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A rule citing one sentence of a
-  paragraph does not cover the paragraph's other sentences. It also lists backticked paths with a
+  or a sentence starting with "Nie") that no rule cites and that are not listed under `prose:`. A citation names
+  lines: a rule citing one line of a paragraph does not cover the sentences on its other lines. It also lists backticked paths with a
   `/` and `npm run` scripts the documents name that do not exist (git-ignored paths and patterns
   are skipped; a path may start with the repository folder's name; a path without an extension also matches a source file such as `.ts` or `.mjs`, and
   `npm run name:<placeholder>` needs at least one script starting with `name:`). It exits with 1 on a citation that points at nothing (missing file, line past the
@@ -127,14 +128,15 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
   removed, got a lower `level`, lost globs from `files`, `targets`, `modules`, `companions` or
   `on`, gained a `names` filter or lost entries from it, gained exemptions in `allow` or
   `allow_targets`, or lost `expect: fail` examples. A
-  changed regex or kind is listed for review. A weakening is accepted when the rule's `reason`
-  changed in the same edit.
+  changed regex or kind counts too, since it cannot be told whether it is stricter. A weakening is
+  accepted when the rule's `reason` changed in the same edit.
 - `mark` records whether a finding was a real problem (`hit`) or a false alarm (`false`).
 - `stats` prints runs, findings and verdicts per ISO week, then a row per rule with its level,
   its share of false alarms and the next step the marks support. A rule is `ready for warn` or
   `ready for enforce` after 10 marked findings with at most 10% false alarms, and `noisy` from
-  5 marked findings with 30% or more. A problem that several runs logged counts once, also after
-  its line moved.
+  5 marked findings with 30% or more. A rule's row counts only what the rule found as it is now:
+  after you change what it flags, earlier findings move to the `older` column, as do findings
+  logged before 0.6.1. A problem that several runs logged counts once, also after its line moved.
 - `setup` adds the hook entries below to the agents' config files (see the next section).
 - `report` prints totals for one or more repositories (the current one by default) and lists
   every finding not marked yet, each with the `mark` command that marks it. It counts problems
@@ -166,7 +168,7 @@ With the [pre-commit](https://pre-commit.com) framework, add to `.pre-commit-con
 ```yaml
 repos:
   - repo: https://github.com/sQuIILL/gatelocal
-    rev: v0.6.0          # a tag or commit of this repository (0.4.0 or later)
+    rev: v0.6.1          # a tag or commit of this repository (0.4.0 or later)
     hooks:
       - id: gatelocal
         args: [--report-only]
@@ -195,12 +197,13 @@ The plugin bundles the agent hook below and two skills. Install it once for all 
 - The hook runs `gatelocal hook --mode shadow` before each `Write`, `Edit`, `MultiEdit` and
   `Bash` call, and after each `Bash` call to check what it wrote, in a project that has
   `gatelocal.yml` at its git root: findings are logged, no rule blocks. Projects without `gatelocal.yml`, and folders outside git, are skipped.
-  It uses the project's own `node_modules/gatelocal` when installed, else the copy Claude Code
-  installed with the plugin. If neither exists, or the rule file is broken, the call is blocked
-  with the reason (fail closed).
+  For the project the session was opened in, it uses that project's own `node_modules/gatelocal`
+  when installed there and not committed; everywhere else it uses the copy Claude Code installed
+  with the plugin, so no other repository's code runs. If neither exists, or the rule file is
+  broken, the call is blocked with the reason (fail closed).
 
 To block calls (`--mode rules`), register the hook in the project instead, as in the next
-section, and disable the plugin's hook for that project so calls are not logged twice.
+section, and disable the plugin for that project so calls are not checked twice.
 
 ## As an agent hook
 
@@ -219,8 +222,8 @@ and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
 
 In a project with a local install, one command writes the entries below. It keeps what the
 files already hold, adds nothing twice, and leaves a file it cannot read alone. A gatelocal hook
-registered earlier is brought up to date: `--shell-writes` is added, and the mode changes when you
-pass `--mode`.
+registered earlier is brought up to date: `--shell-writes`, a path that works from any folder and
+the current matcher, and the mode changes only when you pass `--mode`.
 
 ```bash
 npx gatelocal setup --agent claude,codex,cursor
@@ -239,15 +242,15 @@ The mode is `shadow` unless you pass `--mode rules`.
       {
         "matcher": "Write|Edit|MultiEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30, "onFailure": "block" }
+          { "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30, "onFailure": "block" }
         ]
       }
     ],
     "PostToolUse": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
     ],
     "PostToolUseFailure": [
-      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"$(git rev-parse --show-toplevel)\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}\"/node_modules/.bin/gatelocal hook --mode shadow --shell-writes", "timeout": 30 }] }
     ]
   }
 }
@@ -298,7 +301,11 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   run: writing a file is not committing it, and one edit never carries its companions.
 - A shell call with `git add` or `git commit` (`-a` or paths) is checked with
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
-  followed; variables, substitutions and scripts are not.
+  followed, also into another checkout (a worktree, a neighbouring repository, or a nested one with
+  its own rule file), which is checked with its own rule file next to the agent's; variables,
+  substitutions, `xargs`, scripts and files the same command creates are not (the pre-commit hook
+  catches those), and `PowerShell`, `NotebookEdit` and `Monitor` calls
+  are not checked.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is
   compared, and the line rules report what appeared while the command ran. It has already run, so
@@ -319,8 +326,10 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
  
   `onFailure: "block"` (Claude Code 2.1.295 or later) and `failClosed: true` (Cursor) do the same
   for a crash or a timeout. Each call starts Node.js and `tsx`, about 0.5 s on an M-series Mac.
-- The rule file defaults to `gatelocal.yml` at the root of the repository the call changes: the
-  one that holds the written file (another checkout or a worktree), else the one the agent works in.
+- The rule file defaults to `gatelocal.yml` at the root of each repository the call changes: the
+  one that holds a written file (another checkout or a worktree); for a shell call or a patch, the
+  agent's and every other one it stages or patches. In `--mode shadow` a branch without a rule
+  file is left unchecked with a message; in `--mode rules` the call is blocked.
 - A call that only writes the rule file is let through when that file is broken, so the agent can
   repair it.
 
@@ -350,14 +359,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: sQuIILL/gatelocal@v0.6.0   # a tag or commit of this repository (0.4.0 or later)
+      - uses: sQuIILL/gatelocal@v0.6.1   # a tag or commit of this repository (0.4.0 or later)
         with:
           weaken: ${{ github.event_name == 'pull_request' }}
           coverage: ${{ github.event_name == 'pull_request' }}
 ```
 
 On a pull request it checks everything the branch adds on top of its base, on a push the
-pushed commit against its parent. Inputs: `base` (another ref to compare with), `config`,
+pushed head commit against its parent (not every commit of a push; use pull requests, or `base`,
+for that). Inputs: `base` (another ref to compare with), `config`,
 `report-only`, `weaken`, `coverage`. Findings appear as annotations on the changed lines.
 This repository checks itself that way against its own [`gatelocal.yml`](gatelocal.yml) (see
 `.github/workflows/ci.yml`).
@@ -412,8 +422,13 @@ prose:
 | `forbid-import` | An added import, re-export, `import()` or `require()` that resolves to a forbidden repo path or module | `targets` (repo path globs), `modules` (specifier globs), `allow_targets`, `ignore_type_only` (skip `import type` and imports of only types, which vanish at runtime), `names` (only flag imports that take a value with a matching name, such as `run*`, or the whole module; not with `transitive`), `transitive` (also flag an import of an allowed repo module that reaches a forbidden one through its own relative imports; the finding shows the chain) |
 | `forbid-added-pattern` | An added line matching a regex | `pattern`, `flags` |
 | `forbid-staged-path` | A file at a forbidden path whose change status is in `on`; by default every status except `deleted`, so deleting it is allowed | `on` (`added`, `modified`, `deleted`, `renamed`, `copied`, `type_changed`), e.g. `[modified, deleted, renamed]` for append-only migrations |
-| `require-companion` | A changed file without a matching change in each companion glob; `{stem}` is the file name without extension | `companions` |
+| `require-companion` | An added or modified file without a matching change in each companion glob (a deletion asks for none); `{stem}` is the file name without extension | `companions` |
 | `require-alongside` | An added line matching `when` in a file that, after the change, does not match `require` | `when`, `require`, `flags` |
+
+A list in `files` or `companions` must not be empty, and no glob may start with `!` (use
+`allow`) or end with `/`. Parentheses group in globs: write a folder named `(auth)` as `\(auth\)`.
+`forbid-staged-path` with `deleted` in `on` also flags moving a file out of the protected path.
+git reports a copy as `added`.
 
 Imports are read with the TypeScript parser, so an import inside a string or comment is not
 reported.
@@ -452,7 +467,7 @@ one has a `target` block that `check` and `backtest` ignore:
 target:
   repo: lgazo/drawio-mcp-server   # GitHub owner/name
   doc: AGENTS.md                  # where the rules come from
-  doc_commit: e7ddb4a0e097…       # last commit that changed doc when the rules were written
+  doc_commit: 6a8161b77563…       # last commit that changed doc when the rules were written
   since: '2026-04-26'             # first day the backtest covers
   pinned: a8be08f1b645…           # commit the expected results were recorded at
 ```
@@ -543,6 +558,10 @@ On our machine, checking one commit of drawio-mcp-server (5 files, 282 added lin
 - Rules are mechanical: an exception such as "only via this one constant in `index.ts`" cannot
   always be expressed with path globs, so a rule may be looser or stricter than the prose.
 - A clean result means no written rule was broken, not that the change is correct.
+- A staged `check` reads `gatelocal.yml` from disk, so an unstaged change to it already counts.
+  Finishing a conflicted merge reports the other branch's lines as added.
+- UTF-16 content is not checked. Source files, common text formats and `-diff` files in it are
+  named as not checked; other files are not read.
 - `forbid-import` resolves relative imports only; `tsconfig` path aliases are not followed, also
   not by `transitive`.
 - Only use rule files you trust. A rule file is code: a hostile regex can make a check hang.

@@ -4,6 +4,7 @@
  * the file at HEAD. "gone_at_head" is a signal that someone later removed it (often a fix),
  * not proof: a refactor removes lines too, so every finding still needs a human verdict.
  */
+import { shorten } from './rules/types.js';
 import type { Config } from './config.js';
 import { commitChanges, git } from './diff.js';
 import { runRules, type Violation } from './rules/index.js';
@@ -86,7 +87,7 @@ function cell(value: string | number | null): string {
 export function backtestTsv(result: BacktestResult): string {
   const header = ['commit', 'date', 'subject', 'rule', 'path', 'line', 'fate', 'detail'];
   const rows = result.findings.map((f) =>
-    [f.commit.slice(0, 12), f.date, f.subject, f.rule, f.path, f.line, f.fate, f.detail].map(cell).join('\t')
+    [f.commit.slice(0, 12), f.date, f.subject, f.rule, f.path, f.line, f.fate, shorten(f.detail)].map(cell).join('\t')
   );
   const errors = result.errors.map((e) => [e.commit.slice(0, 12), '', e.subject, 'ERROR', '', '', '', e.error].map(cell).join('\t'));
   return `${[header.join('\t'), ...rows, ...errors].join('\n')}\n`;

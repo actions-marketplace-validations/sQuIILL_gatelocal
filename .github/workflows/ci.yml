@@ -11,13 +11,17 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2 # the checked commit's parent, so --commit diffs against it
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: npm run typecheck
@@ -29,6 +33,34 @@ jobs:
         run: npm run gatelocal -- weaken --base HEAD^1
       - name: Every instruction in AGENTS.md decided, no citation drifted
         run: npm run gatelocal -- coverage --strict --base HEAD^1
+
+  # The oldest Node.js package.json allows: vitest does not run on it.
+  node-20-6:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 20.6.0
+      - run: npm ci --omit=dev --ignore-scripts
+      - run: ./scripts/smoke.sh
+
+  # Parts of the release audit that need no other repository; see .claude/skills/release.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # history.mts replays the commits
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsx .claude/skills/release/scripts/stress.mts --seconds 60 .
+      - run: npx tsx .claude/skills/release/scripts/history.mts .
+      - run: bash .claude/skills/release/scripts/tarball.sh
 
   # Runs this repository's own action.yml, as a user's workflow would.
   action:

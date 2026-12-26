@@ -39,6 +39,10 @@ npm run eval:packs -- --drift
 
 ## Integrations: Claude Code plugin, pre-commit, GitHub Action
 
-- `plugins/gatelocal/` is the Claude Code plugin, listed by `.claude-plugin/marketplace.json`. Its launcher `plugins/gatelocal/scripts/run-hook.mjs` is a separate program, not part of the CLI: it uses only Node.js built-ins and may run `git rev-parse` and `node`.
-- The plugin runs the gatelocal version pinned in `plugins/gatelocal/package.json`. On a release, publish the new version to npm first, then set the same version in `plugins/gatelocal/.claude-plugin/plugin.json` and that dependency, run `npm install --package-lock-only --ignore-scripts` in `plugins/gatelocal/`, and commit both with the version bump; `tests/plugin.test.ts` fails when they differ.
+- `plugins/gatelocal/` is the Claude Code plugin, listed by `.claude-plugin/marketplace.json`. Its launcher `plugins/gatelocal/scripts/run-hook.mjs` is a separate program, not part of the CLI: it uses only Node.js built-ins and may run `git rev-parse`, `git ls-files` and `node`.
+- The plugin runs the gatelocal version pinned in `plugins/gatelocal/package.json`. On a release, publish the new version to npm first, then set the same version in `plugins/gatelocal/.claude-plugin/plugin.json` and that dependency, run `npm install --package-lock-only --ignore-scripts` in `plugins/gatelocal/`, move the `v…` pins and the status line in `README.md`, and commit them with the version bump; `tests/plugin.test.ts` fails when they differ.
 - `.pre-commit-hooks.yaml` and `action.yml` call the CLI from this repository; the `action` job in `.github/workflows/ci.yml` runs `action.yml` on every push.
+
+## Releasing
+
+Release only through the skill in `.claude/skills/release/SKILL.md`.

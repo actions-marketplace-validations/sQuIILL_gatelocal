@@ -177,7 +177,16 @@ function globs(raw: Raw, key: string, where: string, fallback: string[] | null):
   if (!Array.isArray(v) || v.some((g) => typeof g !== 'string' || g.trim() === '')) {
     fail(where, `"${key}" must be a list of non-empty strings`);
   }
-  return v as string[];
+  const list = v as string[];
+  if (['files', 'companions'].includes(key) && list.length === 0) fail(where, `"${key}" is empty, so the rule could never fire`);
+  if (key !== 'modules' && key !== 'names') {
+    // These would silently match the wrong files.
+    for (const g of list) {
+      if (g.startsWith('!') && !g.startsWith('!(')) fail(where, `"${key}": "${g}" matches everything else; use "allow" for exceptions`);
+      if (g.endsWith('/')) fail(where, `"${key}": "${g}" matches no file; write "${g}**"`);
+    }
+  }
+  return list;
 }
 
 function regex(raw: Raw, key: string, where: string): RegExp {
@@ -260,6 +269,7 @@ function parseRule(raw: unknown, index: number): Rule {
   const kind = str(r, 'kind', where) as RuleKind;
   if (!RULE_KINDS.includes(kind)) fail(where, `unknown kind "${kind}" (known: ${RULE_KINDS.join(', ')})`);
   const id = str(r, 'id', where);
+  if (/\p{Cc}/u.test(id)) fail(where, '"id" must be one line of plain text');
   const at = `${where} (${id})`;
   const allowed = new Set([...BASE_KEYS, ...KIND_KEYS[kind]]);
   for (const key of Object.keys(r)) {
@@ -373,5 +383,12 @@ export function parseConfig(text: string, origin = 'gatelocal.yml'): Config {
 }
 
 export function loadConfig(path: string): Config {
-  return parseConfig(readFileSync(path, 'utf8'), path);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    throw new ConfigError(`no rule file at ${path}; write one first (see "Rule file" in the README)`);
+  }
+  return parseConfig(text, path);
 }

@@ -6,7 +6,8 @@ argument-hint: "[repository folders, default the current one] [--since DATE]"
 
 # Review GateLocal findings
 
-GateLocal logs every finding (from `check`, the pre-commit hook and the agent hook) to
+GateLocal logs every finding of a staged check (`check`, the pre-commit hook) and of the agent
+hook to
 `.git/gatelocal/log.jsonl`. `report` lists the findings nobody has marked yet. Marking them is
 how the user learns whether a rule is right.
 

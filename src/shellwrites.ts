@@ -4,10 +4,10 @@
  * there, and after it, to report only what the command brought in.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Config } from './config.js';
-import { headOrEmpty, workingChanges } from './diff.js';
+import { headOrEmpty, workingChanges, statOf } from './diff.js';
 import { logPath } from './log.js';
 import { checkRule, LINE_KINDS, type Violation } from './rules/index.js';
 
@@ -22,13 +22,19 @@ function findings(config: Config, root: string): Violation[] {
 
 /** One snapshot per call id; agents may run several commands at once. */
 function snapshotPath(root: string, id: string): string {
-  const name = createHash('sha256').update(id).digest('hex').slice(0, 16);
+  // Worktrees share the log folder, and one command may be checked in several.
+  const name = createHash('sha256').update(`${root}\0${id}`).digest('hex').slice(0, 16);
   return join(dirname(logPath(root)), 'shell', `${name}.json`);
 }
 
 export function rememberBefore(config: Config, root: string, id: string): void {
   const path = snapshotPath(root, id);
   mkdirSync(dirname(path), { recursive: true });
+  // A call that was refused or cancelled gets no event after it, so its record stays behind.
+  for (const name of readdirSync(dirname(path))) {
+    const old = join(dirname(path), name);
+    if (Date.now() - (statOf(old)?.mtimeMs ?? Date.now()) > 86_400_000) rmSync(old, { force: true });
+  }
   const seen: Seen[] = findings(config, root).map(({ rule, path: file, detail }) => ({ rule, path: file, detail }));
   writeFileSync(path, JSON.stringify(seen));
 }
