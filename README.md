@@ -268,6 +268,8 @@ Claude Code hook above is checked in Cursor too, and needs no second hook for it
   run: writing a file is not committing it, and one edit never carries its companions.
 - A shell call with `git add` (paths, `.`, `-A`, `-u`) or `git commit -a` is checked with
   `forbid-staged-path` on the files it would stage. `git -C DIR` and globs are not followed.
+- A file written by a shell command (`>`, `tee`, `sed -i`, a script) is not checked before it is
+  written, and some agents write files that way. The pre-commit hook and CI still check it.
 - `--mode shadow` (the default) only logs findings, to the same log as `check`, so `report` and
   `mark` show how often the hook would have been right before it blocks anything.
 - `--mode rules` follows each rule's level: `enforce` denies the call and tells the agent why,
