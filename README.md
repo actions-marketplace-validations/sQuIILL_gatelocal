@@ -202,10 +202,10 @@ agent makes it: the agent runs it before a tool call and passes the call on stdi
 | --- | --- | --- | --- |
 | Claude Code | `claude` (default) | yes, a denied `Write` | yes |
 | Cursor | `cursor` | yes, `cursor-agent` 2026.11.13 | no |
-| Codex | `codex` | no | yes |
+| Codex | `codex` | yes, a denied `apply_patch` (0.180.0 alpha) | per its documentation |
 
-"No" in the third column means the adapter was written from Codex's documentation and source
-and tested with sample events, not inside Codex. With any other agent, use the pre-commit hook
+Codex can write files with shell commands instead of `apply_patch`, and those writes are not
+checked before they happen (see below). With any other agent, use the pre-commit hook
 and CI. Aider skips pre-commit hooks unless it runs with `--git-commit-verify`.
 
 ### Claude Code
