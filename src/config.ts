@@ -76,6 +76,12 @@ export interface ForbidImportRule extends RuleBase {
   /** Skip `import type` / `export type` and imports whose names are all `type`: they vanish at runtime. */
   ignore_type_only: boolean;
   /**
+   * When not empty, only flag an import that takes a value whose exported name matches (globs),
+   * e.g. `run*`. An import that takes the whole module (`* as x`, `export *`, `require`,
+   * `import()`) is flagged too; a type-only name is not.
+   */
+  names: string[];
+  /**
    * Also flag an added import of an allowed module that itself reaches a forbidden target or
    * module through relative imports at the change's ref (e.g. feature → helper → other feature).
    */
@@ -141,7 +147,7 @@ export interface Config {
 
 const BASE_KEYS = ['id', 'kind', 'message', 'source', 'files', 'allow', 'level', 'tests', 'reason'];
 const KIND_KEYS: Record<RuleKind, string[]> = {
-  'forbid-import': ['targets', 'modules', 'allow_targets', 'ignore_type_only', 'transitive'],
+  'forbid-import': ['targets', 'modules', 'allow_targets', 'ignore_type_only', 'transitive', 'names'],
   'forbid-added-pattern': ['pattern', 'flags'],
   'forbid-staged-path': ['on'],
   'require-companion': ['companions'],
@@ -274,6 +280,9 @@ function parseRule(raw: unknown, index: number): Rule {
       const targets = globs(r, 'targets', at, []);
       const modules = globs(r, 'modules', at, []);
       if (targets.length === 0 && modules.length === 0) fail(at, 'needs "targets" or "modules"');
+      const names = globs(r, 'names', at, []);
+      if (r.names !== undefined && names.length === 0) fail(at, '"names" must not be empty');
+      if (names.length > 0 && bool(r, 'transitive', at)) fail(at, '"names" cannot be combined with "transitive"');
       return {
         ...base,
         kind,
@@ -283,6 +292,7 @@ function parseRule(raw: unknown, index: number): Rule {
         allow_targets: globs(r, 'allow_targets', at, []),
         ignore_type_only: bool(r, 'ignore_type_only', at),
         transitive: bool(r, 'transitive', at),
+        names,
       };
     }
     case 'forbid-added-pattern':

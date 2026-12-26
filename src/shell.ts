@@ -1,0 +1,125 @@
+/**
+ * Just enough shell to see which `git add` and `git commit` a command line runs: quoting, the
+ * separators between commands, `cd`, and here-documents. Anything it cannot follow (variables,
+ * substitutions, scripts) is left to the pre-commit hook and CI.
+ */
+
+/** The commands of a command line, each as its words with quotes removed. */
+export function shellCommands(line: string): string[][] {
+  // A here-document is data, not commands.
+  const text = line.replace(/\\\n/g, ' ').replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\n|$|\))/g, '$3');
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word: string | null = null;
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      word = (word ?? '') + text.slice(i + 1, end === -1 ? text.length : end);
+      i = end === -1 ? text.length : end;
+    } else if (c === '"') {
+      word ??= '';
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === '\\' && '"\\$`'.includes(text[i + 1] ?? '')) i++;
+        word += text[i];
+      }
+    } else if (c === '\\') {
+      word = (word ?? '') + (text[++i] ?? '');
+    } else if (c === '>' || c === '<') {
+      // A redirection: drop it with its target.
+      if (word !== null && /^\d+$/.test(word)) word = null;
+      endWord();
+      while ('<>&'.includes(text[i + 1] ?? '')) i++;
+      while (text[i + 1] === ' ') i++;
+      while (i + 1 < text.length && !' \t\n;|&()<>'.includes(text[i + 1])) i++;
+    } else if (';|&()\n'.includes(c)) {
+      endCommand();
+    } else if (c === ' ' || c === '\t') {
+      endWord();
+    } else {
+      word = (word ?? '') + c;
+    }
+  }
+  endCommand();
+  return commands;
+}
+
+/** Words that may stand before the program of a command. */
+const PREFIX = /^(?:[A-Za-z_]\w*=.*|sudo|command|time|exec|nohup|env|then|do|else|!|\{)$/;
+
+export interface Staging {
+  /** Folder the git command runs in, relative parts still to be resolved in order. */
+  dirs: string[];
+  /** Pathspecs; empty means the whole repository. */
+  paths: string[];
+  untracked: boolean;
+  /** `add -f`: ignored files are staged too. */
+  force: boolean;
+}
+
+/** Short options of `git commit` that take a value. */
+const COMMIT_VALUE = 'mFCct';
+
+/** What each `git add` / `git commit` in `line` would stage. */
+export function stagings(line: string): Staging[] {
+  const out: Staging[] = [];
+  const cds: string[] = [];
+  for (const words of shellCommands(line)) {
+    let i = 0;
+    while (i < words.length && PREFIX.test(words[i])) i++;
+    if (words[i] === 'cd') {
+      if (words[i + 1] && words[i + 1] !== '-') cds.push(words[i + 1]);
+      continue;
+    }
+    if (words[i] !== 'git') continue;
+    const dirs = [...cds];
+    for (i++; i < words.length && words[i].startsWith('-'); i++) {
+      if (words[i] === '-C') dirs.push(words[++i] ?? '.');
+      else if (words[i] === '-c') i++;
+    }
+    const sub = words[i];
+    if (sub !== 'add' && sub !== 'commit') continue;
+    const paths: string[] = [];
+    let all = false;
+    let update = false;
+    let force = false;
+    let literal = false;
+    for (i++; i < words.length; i++) {
+      const w = words[i];
+      if (literal || !w.startsWith('-')) paths.push(w);
+      else if (w === '--') literal = true;
+      else if (w.startsWith('--')) {
+        if (w === '--all') all = true;
+        else if (w === '--update') update = true;
+        else if (w === '--force') force = true;
+        else if (sub === 'commit' && /^--(message|file|reuse-message|reedit-message|template|author|date)$/.test(w)) i++;
+      } else {
+        for (let k = 1; k < w.length; k++) {
+          if (sub === 'commit' && COMMIT_VALUE.includes(w[k])) {
+            if (k === w.length - 1) i++;
+            break;
+          }
+          if (w[k] === 'A' && sub === 'add') all = true;
+          else if (w[k] === 'a' && sub === 'commit') all = true;
+          else if (w[k] === 'u' && sub === 'add') update = true;
+          else if (w[k] === 'f' && sub === 'add') force = true;
+        }
+      }
+    }
+    if (sub === 'add') {
+      if (paths.length > 0 || all || update) out.push({ dirs, paths, untracked: !update, force });
+    } else if (all || paths.length > 0) {
+      out.push({ dirs, paths: all ? [] : paths, untracked: false, force: false });
+    }
+  }
+  return out;
+}

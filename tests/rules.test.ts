@@ -45,6 +45,33 @@ describe('forbid-import', () => {
     expect(check(repo, rule)).toEqual([]);
   });
 
+  it('with names, flags only imports that take a matching value or the whole module', () => {
+    repo.write('src/plugins/b.ts', 'export const b = 1;\n').commit('b');
+    repo
+      .write(
+        'src/plugins/a.ts',
+        [
+          "import { helper, type runType } from './b.js';",
+          "import type { runT } from './b.js';",
+          "import { runB as other } from './b.js';",
+          "import * as all from './b.js';",
+          "export * from './b.js';",
+          "const x = await import('./b.js');",
+          "import './b.js';",
+          "export { helper as runAlias } from './b.js';",
+          '',
+        ].join('\n')
+      )
+      .stage();
+    const found = check(repo, `${rule}    names: ['run*']\n`).map((v) => [v.line, v.detail]);
+    expect(found).toEqual([
+      [3, 'imports ./b.js → src/plugins/b.ts (runB)'],
+      [4, 'imports ./b.js → src/plugins/b.ts (whole module)'],
+      [5, 'imports ./b.js → src/plugins/b.ts (whole module)'],
+      [6, 'imports ./b.js → src/plugins/b.ts (whole module)'],
+    ]);
+  });
+
   it('does not re-report an import that was already there', () => {
     repo.write('src/plugins/b.ts', 'export const b = 1;\n');
     repo.write('src/plugins/a.ts', "import { b } from './b.js';\nexport const a = b;\n").commit('legacy');
@@ -71,8 +98,8 @@ describe('forbid-import', () => {
 
   it('lists imports with line spans', () => {
     expect(listImports('a.tsx', "import React from 'react';\nexport { x } from\n  './x';\n")).toEqual([
-      { specifier: 'react', firstLine: 1, lastLine: 1, typeOnly: false },
-      { specifier: './x', firstLine: 2, lastLine: 3, typeOnly: false },
+      { specifier: 'react', firstLine: 1, lastLine: 1, typeOnly: false, names: ['default'] },
+      { specifier: './x', firstLine: 2, lastLine: 3, typeOnly: false, names: ['x'] },
     ]);
   });
 
