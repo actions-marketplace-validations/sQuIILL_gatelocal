@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseConfig } from '../src/config.js';
 import { commitChanges, stagedChanges } from '../src/diff.js';
-import { callRoot, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
+import { callRoots, runHook, stagedByCommand, writesOnly, type HookInput } from '../src/hook.js';
 import { ruleStats, summarize, weeklyStats, type LogEvent } from '../src/log.js';
 import { runRules } from '../src/rules/index.js';
 import { setupHooks } from '../src/setup.js';
@@ -153,11 +153,11 @@ describe('other checkouts, shallow clones, old entries', () => {
       other.write('.env', 'K=1\n');
       for (const command of [`git -C ${other.dir} add .env`, `cd ${other.dir} && git add .env`]) {
         const call = input('Bash', { command });
-        expect(callRoot(call), command).toBe(realpathSync(other.dir));
-        expect(stagedByCommand(command, callRoot(call) as string, repo.dir)?.map((f) => f.path), command).toEqual(['.env']);
+        expect(callRoots(call), command).toEqual([realpathSync(repo.dir), realpathSync(other.dir)]);
+        expect(stagedByCommand(command, other.dir, repo.dir)?.map((f) => f.path), command).toEqual(['.env']);
       }
       const patch = `*** Begin Patch\n*** Add File: ${join(other.dir, 'p.ts')}\n+console.log(1)\n*** End Patch`;
-      expect(runHook(config(), input('apply_patch', { command: patch }), 'rules').findings.map((v) => v.path)).toEqual(['p.ts']);
+      expect(runHook(config(), input('apply_patch', { command: patch }), 'rules', new Date(), false, other.dir).findings.map((v) => v.path)).toEqual(['p.ts']);
     } finally {
       other.remove();
     }
@@ -191,5 +191,67 @@ describe('commands cut short', () => {
     for (const line of ['git add . >', 'git add . <', 'git commit -am x 2>&', 'cat <<EOF<', '>', '<']) {
       expect(() => stagings(line), line).not.toThrow();
     }
+  });
+});
+
+describe('a call that changes two repositories', () => {
+  const RULES = `version: 1
+rules:
+  - { id: env, kind: forbid-staged-path, files: ['secret.env'], message: m, source: 'A.md:1' }
+  - { id: log, kind: forbid-added-pattern, files: ['**/*.ts'], pattern: 'console', message: m, source: 'A.md:1' }
+`;
+  const CLI = resolve(__dirname, '../src/cli.ts');
+  const TSX = resolve(__dirname, '../node_modules/.bin/tsx');
+  const hook = (event: object, extra: string[] = []) =>
+    spawnSync(TSX, [CLI, 'hook', '--mode', 'rules', ...extra], { cwd: repo.dir, input: JSON.stringify(event), encoding: 'utf8' });
+
+  it('still checks the agent’s own repository', () => {
+    const other = new TempRepo();
+    try {
+      repo.write('gatelocal.yml', RULES).write('secret.env', 'K=1\n');
+      other.write('f.ts', '1\n');
+      for (const command of [
+        `git -C ${other.dir} add f.ts && git add secret.env`,
+        `(cd ${other.dir} && git add f.ts) && git add secret.env`,
+        `git -C ${other.dir} add -A; git add -A`,
+      ]) {
+        expect(hook({ cwd: repo.dir, tool_name: 'Bash', tool_input: { command } }).stdout, command).toContain('deny');
+      }
+      const patch = `*** Begin Patch\n*** Add File: ${join(other.dir, 'n.ts')}\n+1\n*** Add File: bad.ts\n+console.log(1)\n*** End Patch`;
+      expect(hook({ cwd: repo.dir, tool_name: 'apply_patch', tool_input: { command: patch } }).stdout).toContain('deny');
+      const call = { cwd: repo.dir, tool_name: 'Bash', tool_use_id: 'x', tool_input: { command: `echo x > bad.ts && git -C ${other.dir} add f.ts` } };
+      hook(call, ['--shell-writes']);
+      repo.write('bad.ts', 'console.log(1)\n');
+      expect(hook({ ...call, hook_event_name: 'PostToolUse' }, ['--shell-writes']).stdout).toContain('block');
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('keeps two split hook entries split and takes the mode only from hooks', () => {
+    const entry = (matcher: string, mode: string) => ({ matcher, hooks: [{ type: 'command', command: `npx gatelocal hook --config "my rules.yml" --mode ${mode}` }] });
+    repo.write('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [entry('Write|Edit', 'rules'), entry('Bash', 'rules')] } }));
+    setupHooks(repo.dir, ['claude']);
+    const { hooks } = JSON.parse(readFileSync(join(repo.dir, '.claude/settings.json'), 'utf8'));
+    expect(hooks.PreToolUse.map((e: { matcher: string }) => e.matcher)).toEqual(['Write|Edit', 'Bash']);
+    expect(hooks.PostToolUse[0].hooks[0].command).toContain('--mode rules');
+    repo.write('.claude/settings.json', JSON.stringify({ permissions: { allow: ['Bash(npx gatelocal hook --mode rules:*)'] } }));
+    setupHooks(repo.dir, ['claude']);
+    expect(JSON.parse(readFileSync(join(repo.dir, '.claude/settings.json'), 'utf8')).hooks.PreToolUse[0].hooks[0].command).toContain('--mode shadow');
+  });
+
+  it('prefers a rule file in the current folder over the root one', () => {
+    repo.write('gatelocal.yml', RULES).write('pkg/gatelocal.yml', RULES.replace("files: ['secret.env']", "files: ['pkg/**']")).write('pkg/a.txt', '1\n');
+    repo.git('add', '-A');
+    const run = spawnSync(TSX, [CLI, 'check'], { cwd: join(repo.dir, 'pkg'), encoding: 'utf8' });
+    expect(run.status).toBe(1);
+  });
+
+  it('ignores here-document bodies, also many unfinished ones, quickly', () => {
+    expect(stagings("cat > f <<'EOF'\ngit add secret\nEOF\ngit add f")).toMatchObject([{ paths: ['f'] }]);
+    expect(stagings('x=$(cat <<A\n  git add no\n  A)\ngit add f')).toMatchObject([{ paths: ['f'] }]);
+    const started = Date.now();
+    stagings(Array.from({ length: 6000 }, (_, i) => `cat <<W${i}`).join('\n') + '\n'.repeat(50000));
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 });

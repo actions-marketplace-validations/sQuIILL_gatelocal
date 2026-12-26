@@ -27,7 +27,11 @@ export interface Violation {
  */
 export function ruleVersion(rule: Rule): string {
   const { id, level, message, source, reason, tests, ...flags } = rule;
-  const text = JSON.stringify(flags, (_key, value: unknown) => (value instanceof RegExp ? String(value) : value));
+  // Lists are sets: listing the same globs in another order flags the same things.
+  const text = JSON.stringify(flags, (_key, value: unknown) => {
+    if (value instanceof RegExp) return String(value);
+    return Array.isArray(value) && value.every((v) => typeof v === 'string') ? [...value].sort() : value;
+  });
   return createHash('sha256').update(text).digest('hex').slice(0, 12);
 }
 

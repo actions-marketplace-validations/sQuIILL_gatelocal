@@ -40,7 +40,7 @@ import { runRules } from './rules/index.js';
 import { ruleVersion } from './rules/types.js';
 import { loadCheckedConfig, runRuleTests } from './ruletests.js';
 import { AGENTS, hookOutput, parseHookInput, type Agent } from './agents.js';
-import { callRoot, runHook, writesOnly, type HookInput, type HookMode } from './hook.js';
+import { runHook, writesOnly, type HookInput, type HookMode, callRoots, mergeResults, type HookResult } from './hook.js';
 import { setupHooks } from './setup.js';
 import { formatWeakenings, weakenings } from './weaken.js';
 
@@ -86,7 +86,8 @@ function main(argv: string[]): number {
     return values.help ? 0 : 2;
   }
   const repo = resolve(values.repo);
-  const configPath = resolve(values.config ?? resolve(topFolder(repo), 'gatelocal.yml'));
+  const near = resolve(repo, 'gatelocal.yml');
+    const configPath = resolve(values.config ?? (existsSync(near) ? near : resolve(topFolder(repo), 'gatelocal.yml')));
 
   switch (command) {
     case 'check': {
@@ -287,28 +288,31 @@ function topFolder(dir: string): string {
   }
 }
 
-/** Checks one hooked call with the rule file of the repository it changes. */
+/** Checks one hooked call with the rule file of each repository it changes. */
 function runHookCommand(input: HookInput, mode: HookMode, agent: Agent, explicit: string | null, shellWrites: boolean): number {
   if (input.hook_event_name === 'CursorAfter') return allow(agent);
-  // The rule file defaults to gatelocal.yml at the root of the repository the call changes. Another
-  // repository than the agent's without one has no rules; the agent's own must have it.
-  const changed = callRoot(input);
-  if (changed === null) return allow(agent);
-  const hookConfig = explicit ?? resolve(changed, 'gatelocal.yml');
-  if (explicit === null && !existsSync(hookConfig)) {
-    // After a call, a missing rule file means the command itself removed it or left the project.
-    if (changed !== repoRoot(input.cwd) || input.hook_event_name?.startsWith('PostToolUse')) return allow(agent);
+  const own = callRoots({ ...input, tool_name: '', tool_input: {} })[0];
+  const results: HookResult[] = [];
+  for (const root of callRoots(input)) {
+    // The rule file defaults to gatelocal.yml at the root of the repository. Another repository
+    // than the agent's without one has no rules; the agent's own must have it.
+    const hookConfig = explicit ?? resolve(root, 'gatelocal.yml');
+    if (explicit === null && !existsSync(hookConfig)) {
+      // After a call, a missing rule file means the command itself removed it or left the project.
+      if (root !== own || input.hook_event_name?.startsWith('PostToolUse')) continue;
+    }
+    let config: Config;
+    try {
+      config = loadCheckedConfig(hookConfig);
+    } catch (error) {
+      // Refusing this too would leave the agent no way to repair the rule file.
+      if (!writesOnly(input, hookConfig)) throw error;
+      console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
+      continue;
+    }
+    results.push(runHook(config, input, mode, new Date(), shellWrites, root));
   }
-  let config: Config;
-  try {
-    config = loadCheckedConfig(hookConfig);
-  } catch (error) {
-    // Refusing this too would leave the agent no way to repair the rule file.
-    if (!writesOnly(input, hookConfig)) throw error;
-    console.error(`gatelocal: ${(error as Error).message} (letting the edit of the rule file through)`);
-    return allow(agent);
-  }
-  const output = hookOutput(runHook(config, input, mode, new Date(), shellWrites), agent);
+  const output = hookOutput(mergeResults(results), agent);
   if (output) console.log(JSON.stringify(output));
   return 0;
 }

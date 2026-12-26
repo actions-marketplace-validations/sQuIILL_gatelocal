@@ -4,10 +4,41 @@
  * substitutions, scripts) is left to the pre-commit hook and CI.
  */
 
+/** Drops the body and end word of every here-document that has one, in one pass over the lines. */
+function withoutHereDocuments(text: string): string {
+  const lines = text.split('\n');
+  const ends = new Map<string, { at: number[]; next: number }>();
+  lines.forEach((l, i) => {
+    const word = /^\s*(\w+)(?=$|\))/.exec(l)?.[1];
+    if (word === undefined) return;
+    const found = ends.get(word);
+    if (found) found.at.push(i);
+    else ends.set(word, { at: [i], next: 0 });
+  });
+  const out: string[] = [];
+  let kept = '';
+  let line = lines[0];
+  for (let i = 0; i < lines.length; ) {
+    const start = /<<-?\s*(['"]?)(\w+)\1/.exec(line);
+    const end = start ? ends.get(start[2]) : undefined;
+    while (end && end.next < end.at.length && end.at[end.next] <= i) end.next++;
+    if (start && end && end.next < end.at.length) {
+      kept += line.slice(0, start.index) + line.slice(start.index + start[0].length);
+      i = end.at[end.next];
+      line = lines[i].replace(/^\s*\w+/, ''); // what follows the end word, such as `)`
+    } else {
+      out.push(kept + line);
+      kept = '';
+      line = lines[++i];
+    }
+  }
+  return out.join('\n');
+}
+
 /** The commands of a command line, each as its words with quotes removed. */
 export function shellCommands(line: string): string[][] {
   // A here-document is data, not commands.
-  const text = line.replace(/\\\n/g, ' ').replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\n|$|\))/g, '$3');
+  const text = withoutHereDocuments(line.replace(/\\\n/g, ' '));
   const commands: string[][] = [];
   let words: string[] = [];
   let word: string | null = null;

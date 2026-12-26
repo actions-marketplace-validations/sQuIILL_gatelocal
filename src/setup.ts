@@ -58,10 +58,18 @@ function readObject(path: string): Json {
 
 const GATELOCAL_HOOK = /gatelocal(\.mjs)?["']? hook\b/;
 
-/** The mode the first gatelocal command in `value` runs in, if any. */
-function modeOf(value: unknown): HookMode | undefined {
-  const found = /gatelocal(?:\.mjs)?\\?["']? hook\b[^"]*?--mode[ =](shadow|rules)/.exec(JSON.stringify(value));
-  return found?.[1] as HookMode | undefined;
+/** Every gatelocal hook command under `value`. */
+function commands(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(commands);
+  if (!isObject(value)) return [];
+  if (typeof value.command === 'string' && GATELOCAL_HOOK.test(value.command)) return [value.command];
+  return Object.values(value).flatMap(commands);
+}
+
+/** The mode the first gatelocal hook already there runs in, if any names one. */
+function modeOf(hooks: unknown): HookMode | undefined {
+  const found = commands(hooks).map((c) => /--mode[ =](shadow|rules)/.exec(c)?.[1]).find(Boolean);
+  return found as HookMode | undefined;
 }
 
 /**
@@ -69,8 +77,12 @@ function modeOf(value: unknown): HookMode | undefined {
  * `--shell-writes` and a path that works from any folder where the agent supports them, and the
  * matcher and failure setting of an entry that holds nothing else. Other flags stay.
  */
-function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agent: Agent): boolean {
-  if (Array.isArray(value)) return value.map((v) => upgrade(v, mode, planned, agent)).includes(true);
+function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agent: Agent, only = true): boolean {
+  if (Array.isArray(value)) {
+    // Two gatelocal entries split the tools between them: widening their matchers would run both.
+    const alone = value.filter((v) => commands(v).length > 0).length === 1;
+    return value.map((v) => upgrade(v, mode, planned, agent, only && alone)).includes(true);
+  }
   if (!isObject(value)) return false;
   const before = JSON.stringify(value);
   const own = (v: unknown) => isObject(v) && typeof v.command === 'string' && GATELOCAL_HOOK.test(v.command);
@@ -86,14 +98,14 @@ function upgrade(value: unknown, mode: HookMode | undefined, planned: Json, agen
     }
     value.command = next;
   } else if (inner !== null && inner.length > 0 && inner.every(own)) {
-    value.matcher = planned.matcher;
+    if (only) value.matcher = planned.matcher;
     const [first] = planned.hooks as Json[];
     for (const hook of inner as Json[]) {
       if (first.onFailure !== undefined) hook.onFailure ??= first.onFailure;
-      upgrade(hook, mode, planned, agent);
+      upgrade(hook, mode, planned, agent, only);
     }
   } else {
-    for (const v of Object.values(value)) upgrade(v, mode, planned, agent);
+    for (const v of Object.values(value)) upgrade(v, mode, planned, agent, only);
   }
   return JSON.stringify(value) !== before;
 }
@@ -104,7 +116,7 @@ export function setupHooks(root: string, agents: readonly Agent[], mode?: HookMo
     const path = join(root, plan(agent, 'shadow').file);
     const content = readObject(path);
     // New entries run in the mode the ones already there do, unless a mode was asked for.
-    const { file, base, events } = plan(agent, mode ?? modeOf(content) ?? 'shadow');
+    const { file, base, events } = plan(agent, mode ?? modeOf(content.hooks) ?? 'shadow');
     const hooks = content.hooks ?? {};
     if (!isObject(hooks)) throw new ConfigError(`setup: "hooks" in ${path} must be an object; it was left alone`);
     const added: string[] = [];

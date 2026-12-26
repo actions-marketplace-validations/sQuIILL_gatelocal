@@ -95,7 +95,7 @@ gatelocal backtest --since DATE [--repo DIR] [--config FILE] [--out FILE]
 - `check` checks the staged changes, one commit against its first parent with `--commit`, or
   everything the current branch adds on top of `REF` with `--base` (from their merge base).
   It exits with 1 when a rule with level `enforce` has findings, unless `--report-only` is
-  given. The rule file defaults to `gatelocal.yml` in the repository root. `--format json`
+  given. The rule file defaults to `gatelocal.yml` in the current folder, else in the repository root. `--format json`
   (or `--json`) prints machine-readable output, `github` prints GitHub Actions annotations and
   `sarif` prints SARIF 2.1.0 for code scanning. `--baseline FILE` leaves out findings the
   baseline already lists.
@@ -300,8 +300,8 @@ Claude Code hook above is checked in Cursor too and needs no second hook. With b
   run: writing a file is not committing it, and one edit never carries its companions.
 - A shell call with `git add` or `git commit` (`-a` or paths) is checked with
   `forbid-staged-path` on the files it would stage. Quotes, folders, globs, `cd` and `git -C` are
-  followed, also into another checkout, whose rule file then applies (one repository per call);
-  variables, substitutions and scripts are not.
+  followed, also into another checkout (a worktree, a nested or a neighbouring repository), which is
+  checked with its own rule file next to the agent's; variables, substitutions and scripts are not.
 - A file written by a shell command (`>`, `tee`, `sed -i`, a script) cannot be checked before the
   write. With `--shell-writes`, registered before and after shell calls, the working folder is
   compared, and the line rules report what appeared while the command ran. It has already run, so

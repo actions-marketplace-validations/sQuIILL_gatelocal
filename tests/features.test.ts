@@ -135,6 +135,7 @@ describe('rule readiness', () => {
     const version = (extra: string) => ruleVersion(parseConfig(`${yaml}${extra}`).rules[0]);
     expect(version("\n    level: shadow\n    reason: x")).toBe(version(''));
     expect(version("\n    allow: ['gen/**']")).not.toBe(version(''));
+    expect(version("\n    allow: ['a/**', 'b/**']")).toBe(version("\n    allow: ['b/**', 'a/**']"));
     const finding = (id: string, ruleV?: string): LogEvent => ({
       type: 'finding', id, at: '2026-12-01T10:00:00.000Z', ref: 'staged', rule: 'nolog', kind: 'forbid-added-pattern',
       path: `${id}.ts`, line: 1, detail: 'console.log(1)', message: 'm', source: 's', ruleVersion: ruleV,

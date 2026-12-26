@@ -156,9 +156,9 @@ export function stagedByCommand(command: string, root: string, cwd: string): Cha
   if (calls.length === 0) return null;
   const files = new Map<string, ChangedFile>();
   for (const call of calls) {
-    let dir = cwd;
-    for (const next of call.dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
-    if (relative(canonical(root), canonical(dir)).startsWith('..')) continue; // another repository
+    const dir = stagingDir(call.dirs, cwd);
+    const found = rootOf(dir);
+    if (found === null || canonical(found) !== canonical(root)) continue; // another repository
     // git expands folders and globs the same way for listing as for adding.
     for (const spec of call.paths.length > 0 ? call.paths : [':/']) {
       let changed: string[];
@@ -193,37 +193,54 @@ function targetPath(input: HookInput): string | null {
     : null;
 }
 
-/** A folder or file of the other checkout a shell call or patch changes, if it changes one. */
-function changedPlace(input: HookInput): string | null {
-  const command = input.tool_input.command;
-  if (typeof command !== 'string') return null;
-  if (input.tool_name === 'Bash') {
-    const call = stagings(command)[0];
-    if (!call || call.dirs.length === 0) return null;
-    let dir = input.cwd;
-    for (const next of call.dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
-    return dir;
-  }
-  if (input.tool_name !== 'apply_patch' || !command.includes('*** Begin Patch')) return null;
-  const first = parsePatch(command)[0];
-  return first ? resolve(input.cwd, first.path) : null;
-}
-
-/**
- * The repository the call changes: the one holding the written file, the folder `git add` runs in
- * or the first patched file (a worktree or another checkout may differ from the agent's folder),
- * else the agent's. Null when there is none. One call is checked against one repository.
- */
-export function callRoot(input: HookInput): string | null {
-  const target = targetPath(input) ?? changedPlace(input);
-  if (target === null) return repoRoot(input.cwd);
-  let dir = target;
+/** The repository holding `path`, which need not exist yet; null outside git. */
+function rootOf(path: string): string | null {
+  let dir = path;
   while (!(existsSync(dir) && statSync(dir).isDirectory()) && dirname(dir) !== dir) dir = dirname(dir);
   try {
     return repoRoot(dir);
   } catch {
-    return targetPath(input) === null ? repoRoot(input.cwd) : null;
+    return null;
   }
+}
+
+/** The folder a shell call starts in; Codex and Cursor may name one. */
+function shellDir(input: HookInput): string {
+  const dir = input.tool_input.cwd;
+  return typeof dir === 'string' && dir !== '' ? resolve(input.cwd, dir) : input.cwd;
+}
+
+/** Where one `git add` / `git commit` of a command line runs. */
+function stagingDir(dirs: string[], start: string): string {
+  let dir = start;
+  for (const next of dirs) if (existsSync(resolve(dir, next))) dir = resolve(dir, next);
+  return dir;
+}
+
+/**
+ * Every repository the call changes, the agent's own first. A written file has one. A shell call
+ * or a patch always includes the agent's repository, plus each other one (a worktree, a nested or
+ * a neighbouring checkout) that a `git add` / `git commit` runs in or a patched file belongs to.
+ */
+export function callRoots(input: HookInput): string[] {
+  const target = targetPath(input);
+  if (target !== null) {
+    const root = rootOf(target);
+    return root === null ? [] : [root];
+  }
+  const places = [input.cwd];
+  const command = input.tool_input.command;
+  if (typeof command === 'string' && input.tool_name === 'Bash') {
+    const start = shellDir(input);
+    places.push(start, ...stagings(command).map((call) => stagingDir(call.dirs, start)));
+  } else if (typeof command === 'string' && input.tool_name === 'apply_patch' && command.includes('*** Begin Patch')) {
+    for (const op of parsePatch(command)) {
+      places.push(resolve(input.cwd, op.path));
+      if (op.op === 'update' && op.moveTo !== null) places.push(resolve(input.cwd, op.moveTo));
+    }
+  }
+  const roots = places.map(rootOf).filter((root): root is string => root !== null);
+  return [...new Set(roots)];
 }
 
 /** Whether the call does nothing but write `file`: how an agent repairs a broken rule file. */
@@ -241,7 +258,9 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
   const files = new Map<string, ChangedFile>();
   const locate = (path: string): string | null => {
     const rel = relative(canonical(root), canonical(resolve(cwd, path))).split('\\').join('/');
-    return rel.startsWith('..') || isAbsolute(rel) ? null : rel; // outside the repository
+    if (rel.startsWith('..') || isAbsolute(rel)) return null; // outside the repository
+    const found = rootOf(resolve(cwd, path));
+    return found !== null && canonical(found) === canonical(root) ? rel : null; // else a nested repository's file
   };
   const onDisk = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), 'utf8') : null);
   for (const op of parsePatch(patch)) {
@@ -271,9 +290,7 @@ function patchedFiles(patch: string, root: string, cwd: string): { files: Change
 }
 
 /** Runs the rules that apply to this tool call. */
-export function checkToolCall(config: Config, input: HookInput): { ref: string; findings: Violation[] } | null {
-  const root = callRoot(input);
-  if (root === null) return null;
+export function checkToolCall(config: Config, input: HookInput, root: string): { ref: string; findings: Violation[] } | null {
   const ref = `hook:${input.tool_name}`;
   let changes: ChangeSet;
   let kinds: ReadonlyArray<Rule['kind']>;
@@ -291,8 +308,7 @@ export function checkToolCall(config: Config, input: HookInput): { ref: string; 
     changes = { ref, files: patched.files, readFile: workingTreeReader(root, patched.content) };
     kinds = LINE_KINDS;
   } else if (input.tool_name === 'Bash') {
-    const dir = typeof input.tool_input.cwd === 'string' && input.tool_input.cwd !== '' ? resolve(input.cwd, input.tool_input.cwd) : input.cwd;
-    const staged = stagedByCommand(str(input.tool_input, 'command'), root, dir);
+    const staged = stagedByCommand(str(input.tool_input, 'command'), root, shellDir(input));
     if (!staged) return null;
     changes = { ref, files: staged, readFile: workingTreeReader(root, new Map()) };
     kinds = STAGING_KINDS;
@@ -309,19 +325,41 @@ function reason(findings: Violation[]): string {
     .join('\n');
 }
 
-/** Checks one tool call, logs its findings, and decides whether it runs. */
-export function runHook(config: Config, input: HookInput, mode: HookMode, now = new Date(), shellWrites = false): HookResult {
+/** One answer for a call checked against several repositories. */
+export function mergeResults(results: HookResult[]): HookResult {
+  const join = (texts: Array<string | null>) => {
+    const said = texts.filter((t): t is string => t !== null);
+    return said.length > 0 ? said.join('\n') : null;
+  };
+  const deny = join(results.map((r) => r.deny));
+  const after = results.find((r) => r.after)?.after;
+  return {
+    findings: results.flatMap((r) => r.findings),
+    deny,
+    warn: deny === null ? join(results.map((r) => r.warn)) : null,
+    ...(after ? { after } : {}),
+  };
+}
+
+/** Checks one tool call against one repository it changes, logs its findings, and decides whether it runs. */
+export function runHook(
+  config: Config,
+  input: HookInput,
+  mode: HookMode,
+  now = new Date(),
+  shellWrites = false,
+  root: string | null = callRoots(input)[0] ?? null
+): HookResult {
   const silent = { findings: [], deny: null, warn: null };
   const event = input.hook_event_name ?? 'PreToolUse';
   const after = event === 'PostToolUse' || event === 'PostToolUseFailure' ? event : undefined;
   if (after === undefined && event !== 'PreToolUse') return silent;
   const shell = shellWrites && !input.cursor && input.tool_name === 'Bash';
   if (after !== undefined && !shell) return silent;
-  const root = callRoot(input);
   if (root === null) return silent;
   const id = input.tool_use_id ?? String(input.tool_input.command);
   let result: { ref: string; findings: Violation[] } | null;
-  if (after === undefined) result = checkToolCall(config, input);
+  if (after === undefined) result = checkToolCall(config, input, root);
   else {
     const found = newSince(config, root, id);
     result = found === null ? null : { ref: 'hook:shell', findings: found };
@@ -343,7 +381,6 @@ export function runHook(config: Config, input: HookInput, mode: HookMode, now = 
     }
   }
   if (!result || result.findings.length === 0) return unchecked === null ? silent : { ...silent, warn: unchecked };
-  if (!result || result.findings.length === 0) return silent;
   recordRun(logPath(root), result.ref, result.findings, now);
   const done = (text: string | null) => (text === null || after === undefined ? text : `These lines appeared while the command ran, so they are already written. Fix what it wrote (another call running at the same time may have written some).\n${text}`);
   return { findings: result.findings, deny: done(deny), warn: done(deny === null ? said('warn') : null), ...(after ? { after } : {}) };
