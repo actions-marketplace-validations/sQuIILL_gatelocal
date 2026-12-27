@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TempRepo } from './helpers.js';
@@ -103,5 +104,32 @@ describe('coverage and weaken', () => {
     repo.write('gatelocal.yml', RULES.replace('    level: warn\n', '    level: shadow\n    reason: Noisy on generated files\n')).commit('declared');
     expect(cli(repo.dir, 'weaken', '--base', 'HEAD~2').status).toBe(0);
     expect(cli(repo.dir, 'weaken').status).toBe(2);
+  });
+});
+
+describe('a --repo that is not a repository folder', () => {
+  const missing = join(tmpdir(), `gatelocal-missing-${process.pid}`);
+  const commands = ['check', 'coverage', 'baseline', 'stats', 'setup', 'mark x hit', 'weaken --base HEAD', 'backtest --since 2026-01-01'];
+
+  it.each(commands)('%s names a missing folder and exits 2', (command) => {
+    const [name, ...args] = command.split(' ');
+    const out = cli(repo.dir, name, ...args, '--repo', missing);
+    expect(out.status).toBe(2);
+    expect(out.stderr.trim()).toBe(`${name}: repository folder not found: ${missing}`);
+  });
+
+  it.each(commands)('%s says that a file is not a folder', (command) => {
+    const [name, ...args] = command.split(' ');
+    const file = join(repo.dir, 'AGENTS.md');
+    const out = cli(repo.dir, name, ...args, '--repo', file);
+    expect(out.status).toBe(2);
+    expect(out.stderr.trim()).toBe(`${name}: ${file} is not a folder`);
+  });
+
+  it('report names the missing one of several folders and prints no totals', () => {
+    const out = cli(repo.dir, 'report', repo.dir, missing);
+    expect(out.status).toBe(2);
+    expect(out.stderr.trim()).toBe(`report: repository folder not found: ${missing}`);
+    expect(out.stdout).toBe('');
   });
 });

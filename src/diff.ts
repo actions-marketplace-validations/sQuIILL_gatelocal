@@ -463,9 +463,12 @@ export function isIgnored(repo: string, path: string): boolean {
   }
 }
 
-/** Path of the repository's top folder. */
 /** Why `dir` cannot be used as a repository (with or without a working tree), or null when it can. */
 export function repositoryProblem(dir: string): string | null {
+  // git started in a missing folder fails with ENOENT, the same as when git itself is missing.
+  const stat = statOf(dir);
+  if (stat === undefined) return `repository folder not found: ${dir}`;
+  if (!stat.isDirectory()) return `${dir} is not a folder`;
   try {
     git(dir, ['rev-parse', '--git-dir']);
     return null;
@@ -476,6 +479,7 @@ export function repositoryProblem(dir: string): string | null {
   }
 }
 
+/** Path of the repository's top folder. */
 export function repoRoot(repo: string): string {
   return git(repo, ['rev-parse', '--show-toplevel']).trim();
 }

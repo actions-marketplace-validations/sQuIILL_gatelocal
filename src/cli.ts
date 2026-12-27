@@ -114,7 +114,7 @@ function main(argv: string[]): number {
   const near = resolve(repo, 'gatelocal.yml');
     const configPath = resolve(values.config ?? (existsSync(near) ? near : resolve(topFolder(repo), 'gatelocal.yml')));
 
-  const problem = ['check', 'coverage', 'weaken', 'baseline', 'backtest'].includes(command) ? repositoryProblem(repo) : null;
+  const problem = ['check', 'coverage', 'weaken', 'baseline', 'backtest', 'setup', 'mark', 'stats'].includes(command) ? repositoryProblem(repo) : null;
   if (problem !== null) {
     console.error(`${command}: ${problem}`);
     return 2;
